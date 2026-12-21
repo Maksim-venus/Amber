@@ -1,9 +1,11 @@
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { DropdownMenu } from "radix-ui";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { FIGURES_PER_CONTENT_MAX } from "../../../src/shared/defaults.ts";
 import type { ContentDetailDto, MediaAssetDto } from "../../../src/shared/dto/content.ts";
+import type { FigureCaptureSubtitles } from "../../../src/shared/dto/figure.ts";
+import { defaultSubtitleAppearance, defaultSubtitlePlacement } from "../../../src/shared/subtitle-style.ts";
 import { figureInsertStatus } from "../../../src/web/pages/content/figure-insert.ts";
 import { useFigureCaptureExtension } from "../../../src/web/player/figure-capture-control.tsx";
 import { frameSources } from "../../../src/web/player/figure-capture.ts";
@@ -183,6 +185,45 @@ describe("useFigureCaptureExtension", () => {
     expect(item.textContent).toBe("截取当前画面");
     fireEvent.click(item);
     await waitFor(() => expect(captures(server.calls)).toHaveLength(1));
+  });
+
+  it("sends the subtitles drawn at the press with the frame, for the button and the insert menu alike, and none while none are drawn", async () => {
+    const { api } = steeredApi(targetAfter("s1", 0));
+    const server = mockApi({
+      "GET /api/contents/c1/figures": { body: { items: [], recentlyDeleted: [], limit: FIGURES_PER_CONTENT_MAX } },
+      "POST /api/contents/c1/figures/capture": { status: 201, body: figure({ id: "SHOT", source: "capture", capturedAtMs: 42_500 }) },
+    });
+    const style = { appearance: defaultSubtitleAppearance(), placement: defaultSubtitlePlacement() };
+    const original: FigureCaptureSubtitles = { revisionId: "r1", mode: "original", style };
+    const bilingual: FigureCaptureSubtitles = { revisionId: "r1", translationRevisionId: "t1", mode: "bilingual", style: { ...style, appearance: { ...style.appearance, speaker: "every" } } };
+    // One player whose subtitles change between presses, as the overlay's do; the video stays the same element.
+    const video = videoAt(42.5);
+    let setSubtitles: (subtitles: FigureCaptureSubtitles | undefined) => void = () => undefined;
+    function Switching() {
+      const [subtitles, set] = useState<FigureCaptureSubtitles | undefined>(original);
+      setSubtitles = set;
+      return <Player content={contentDetail({ media: [VIDEO] })} ctx={context({ video, ...(subtitles === undefined ? {} : { subtitles }) })} seen={{ current: undefined }} />;
+    }
+    renderApp(
+      <FigurePage api={api}>
+        <Switching />
+      </FigurePage>,
+    );
+    const press = async (count: number): Promise<unknown> => {
+      fireEvent.click(screen.getByTestId("player-figure-capture"));
+      await waitFor(() => expect(captures(server.calls)).toHaveLength(count));
+      await waitFor(() => expect(screen.getByTestId("player-figure-capture").getAttribute("aria-busy")).toBe("false"));
+      return captures(server.calls)[count - 1]?.body;
+    };
+    expect(await press(1)).toEqual({ assetId: "VID", atMs: 42_500, widthRatio: 0.7, placement: targetAfter("t42500", 42_500).placement, subtitles: original });
+    // The insert menu reads the same frame source: what it freezes carries the subtitles of that moment.
+    const fromMenu = frameSources.snapshot();
+    expect(fromMenu?.kind === "video" ? fromMenu.request() : undefined).toEqual({ assetId: "VID", atMs: 42_500, subtitles: original });
+    act(() => setSubtitles(bilingual));
+    expect((await press(2)) as { subtitles?: unknown }).toMatchObject({ subtitles: bilingual });
+    act(() => setSubtitles(undefined));
+    expect(await press(3)).toEqual({ assetId: "VID", atMs: 42_500, widthRatio: 0.7, placement: targetAfter("t42500", 42_500).placement });
+    expect(fromMenu?.kind === "video" ? fromMenu.request() : undefined).toEqual({ assetId: "VID", atMs: 42_500 });
   });
 
   it("keeps the button at exactly the danmaku threshold and before the picture is measured", () => {

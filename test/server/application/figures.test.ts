@@ -12,7 +12,8 @@ import {
   FIGURE_WIDTH_DEFAULT,
   FIGURES_PER_CONTENT_MAX,
 } from "../../../src/shared/defaults.ts";
-import type { FigureDto, FigurePlacement } from "../../../src/shared/dto/figure.ts";
+import type { FigureCaptureSubtitles, FigureDto, FigurePlacement } from "../../../src/shared/dto/figure.ts";
+import { defaultSubtitleAppearance, defaultSubtitlePlacement, type SubtitleStyle } from "../../../src/shared/subtitle-style.ts";
 import { FfmpegMediaIngest } from "../../../src/server/adapters/media-ingest/ffmpeg-media-ingest.ts";
 import { NodeProcessRunner } from "../../../src/server/adapters/process-runner/node-process-runner.ts";
 import { FIGURE_SCRATCH_DIR, figureQualities } from "../../../src/server/application/figure-images.ts";
@@ -21,7 +22,8 @@ import { isAmberError } from "../../../src/server/domain/errors.ts";
 import type { ContentFigure } from "../../../src/server/domain/figure.ts";
 import { inspectPackWebp } from "../../../src/server/domain/figure-image.ts";
 import type { MediaAsset } from "../../../src/server/domain/media-asset.ts";
-import type { LocalMediaIngest } from "../../../src/server/ports/local-media-ingest.ts";
+import type { TranscriptRevision, TranscriptSegment } from "../../../src/server/domain/transcript.ts";
+import type { LocalMediaIngest, SubtitledFrameIngest } from "../../../src/server/ports/local-media-ingest.ts";
 import { childProcessEnv } from "../../../src/server/ports/process-runner.ts";
 import { audioOnly, decodePixels, ffmpeg, frameLevels, headerOnlyPng, nearestFrame, orientedJpeg, patternPng, TIMED_VIDEO_FPS, TIMED_VIDEO_MS, timedVideo, truncatedJpeg } from "../../fixtures/media/figure-images.ts";
 import { BOB, createHarness, createLocalContent, LOCAL, type Harness } from "../../fixtures/pipeline/harness.ts";
@@ -45,6 +47,22 @@ beforeAll(() => {
 });
 
 const realIngest = (): FfmpegMediaIngest => new FfmpegMediaIngest({ runner: new NodeProcessRunner(), binDir: toolsBinDir(), env: childProcessEnv(process.env) });
+/** The real ingest with the bundled fonts, counting how often it drew subtitles. */
+function subtitlingIngest(): { ingest: LocalMediaIngest & SubtitledFrameIngest; calls: { lossless: number; drawn: number } } {
+  const real = new FfmpegMediaIngest({ runner: new NodeProcessRunner(), binDir: toolsBinDir(), env: childProcessEnv(process.env), fontsDir: join(toolsBinDir(), "..", "fonts") });
+  const calls = { lossless: 0, drawn: 0 };
+  const ingest: LocalMediaIngest & SubtitledFrameIngest = Object.assign(Object.create(real) as LocalMediaIngest & SubtitledFrameIngest, {
+    captureFrameLossless: (...args: Parameters<SubtitledFrameIngest["captureFrameLossless"]>) => {
+      calls.lossless += 1;
+      return real.captureFrameLossless(...args);
+    },
+    subtitleImage: (...args: Parameters<SubtitledFrameIngest["subtitleImage"]>) => {
+      calls.drawn += 1;
+      return real.subtitleImage(...args);
+    },
+  });
+  return { ingest, calls };
+}
 const signal = (): AbortSignal => new AbortController().signal;
 
 function setup(options: { ingest?: LocalMediaIngest; concurrency?: number } = {}) {
@@ -227,6 +245,91 @@ describe("FigureService capture", () => {
     expect((await failure(figures.capture(LOCAL, contentId, { assetId: audioCache.id, atMs: 0 }, signal()))).code).toBe("invalid_request");
     const missing = addAsset(h, contentId, { availability: "missing" });
     expect((await failure(figures.capture(LOCAL, contentId, { assetId: missing.id, atMs: 0 }, signal()))).code).toBe("media_missing");
+  });
+});
+
+describe("FigureService capture with the player's subtitles", () => {
+  // A box behind the text, so even the tiny test frame visibly changes where a subtitle is drawn.
+  const style: SubtitleStyle = {
+    appearance: { ...defaultSubtitleAppearance(), background: { ...defaultSubtitleAppearance().background, enabled: true, opacityPct: 100 } },
+    placement: defaultSubtitlePlacement(),
+  };
+
+  /** A translation of `parent`, one sentence per parent sentence. */
+  function addTranslation(h: Harness, parent: { revision: TranscriptRevision; segments: TranscriptSegment[] }): TranscriptRevision {
+    const id = h.newId();
+    const revision: TranscriptRevision = {
+      id,
+      contentId: parent.revision.contentId,
+      kind: "translated",
+      parentRevisionId: parent.revision.id,
+      language: "en",
+      timingFidelity: "segment_only",
+      generation: parent.revision.generation,
+      segmentCount: parent.segments.length,
+      createdAt: parent.revision.createdAt + 1,
+    };
+    const segments = parent.segments.map((segment, ordinal) => ({
+      id: h.newId() as TranscriptSegment["id"],
+      revisionId: id,
+      ordinal,
+      startMs: segment.startMs,
+      endMs: segment.endMs,
+      text: `EN ${ordinal + 1}`,
+      sourceSegmentIds: [segment.id],
+    }));
+    h.repository.withTransaction((scope) => scope.transcripts.insertRevision(LOCAL.userId, revision, segments));
+    return revision;
+  }
+
+  it("draws the subtitle on screen at the capture time into a frame of the same size; in a gap the frame is exactly the plain capture", async () => {
+    const { ingest, calls } = subtitlingIngest();
+    const { h, contentId, fixture, figures } = setup({ ingest });
+    const asset = addAsset(h, contentId);
+    const original: FigureCaptureSubtitles = { mode: "original", revisionId: fixture.asr.revision.id, style };
+    const plain = await figures.capture(LOCAL, contentId, { assetId: asset.id, atMs: 2_000 }, signal());
+    const drawn = await figures.capture(LOCAL, contentId, { assetId: asset.id, atMs: 2_000, subtitles: original }, signal());
+    expect(calls).toEqual({ lossless: 1, drawn: 1 });
+    expect(drawn).toMatchObject({ source: "capture", capturedAtMs: 2_000, image: { width: plain.image.width, height: plain.image.height } });
+    expect(drawn.image.sha256).not.toBe(plain.image.sha256);
+    expect(inspectPackWebp(figures.image(LOCAL, drawn.id).bytes)).toMatchObject({ ok: true });
+    // The ASR sentences leave 4100–4300 ms empty: nothing is drawn and the plain path runs.
+    const gapPlain = await figures.capture(LOCAL, contentId, { assetId: asset.id, atMs: 4_200 }, signal());
+    const gapDrawn = await figures.capture(LOCAL, contentId, { assetId: asset.id, atMs: 4_200, subtitles: original }, signal());
+    expect(calls).toEqual({ lossless: 1, drawn: 1 });
+    expect(gapDrawn.image).toEqual(gapPlain.image);
+    expect(figures.image(LOCAL, gapDrawn.id).bytes).toEqual(figures.image(LOCAL, gapPlain.id).bytes);
+    // A translation shown with its original is drawn too.
+    const translation = addTranslation(h, fixture.corrected);
+    const bilingual = await figures.capture(
+      LOCAL,
+      contentId,
+      { assetId: asset.id, atMs: 2_000, subtitles: { mode: "bilingual", revisionId: fixture.corrected.revision.id, translationRevisionId: translation.id, style } },
+      signal(),
+    );
+    expect(calls).toEqual({ lossless: 2, drawn: 2 });
+    expect(bilingual.image).toMatchObject({ width: plain.image.width, height: plain.image.height });
+    expect(scratchLeft(h)).toEqual([]);
+  });
+
+  it("refuses subtitles of a revision outside the Content, a translated original, or a translation of another original, before capturing", async () => {
+    const { ingest, calls } = subtitlingIngest();
+    const { h, contentId, fixture, figures } = setup({ ingest });
+    const asset = addAsset(h, contentId);
+    const elsewhere = lectureTranscripts(createLocalContent(h));
+    h.repository.withTransaction((scope) => scope.transcripts.insertRevision(LOCAL.userId, elsewhere.asr.revision, elsewhere.asr.segments));
+    const translation = addTranslation(h, fixture.corrected);
+    const capture = (subtitles: FigureCaptureSubtitles) => figures.capture(LOCAL, contentId, { assetId: asset.id, atMs: 2_000, subtitles }, signal());
+    expect((await failure(capture({ mode: "original", revisionId: elsewhere.asr.revision.id, style }))).code).toBe("not_found");
+    expect((await failure(capture({ mode: "original", revisionId: translation.id, style }))).code).toBe("invalid_request");
+    expect((await failure(capture({ mode: "bilingual", revisionId: fixture.asr.revision.id, translationRevisionId: translation.id, style }))).code).toBe("invalid_request");
+    expect((await failure(capture({ mode: "translation", revisionId: fixture.corrected.revision.id, translationRevisionId: fixture.asr.revision.id, style }))).code).toBe("invalid_request");
+    // Another user cannot name this user's revisions either: the Content itself is unknown to them.
+    expect((await failure(figures.capture(BOB, contentId, { assetId: asset.id, atMs: 2_000, subtitles: { mode: "original", revisionId: fixture.asr.revision.id, style } }, signal()))).code).toBe(
+      "not_found",
+    );
+    expect(calls).toEqual({ lossless: 0, drawn: 0 });
+    expect(figures.list(LOCAL, contentId).items).toEqual([]);
   });
 });
 

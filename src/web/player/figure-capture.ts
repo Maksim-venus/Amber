@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { MediaAssetDto } from "../../shared/dto/content.ts";
+import type { FigureCaptureSubtitles } from "../../shared/dto/figure.ts";
 
 /**
  * A frame interval long enough for any video worth capturing (10 fps and up). Used only when
@@ -45,6 +46,13 @@ export function capturableAssetIds(media: readonly MediaAssetDto[]): string[] {
     .map((asset) => asset.id);
 }
 
+/** A capture as fixed at the press: the file, the frame's time and the subtitles shown over it then, if any. */
+export interface FrameRequest {
+  assetId: string;
+  atMs: number;
+  subtitles?: FigureCaptureSubtitles;
+}
+
 /**
  * The picture the content page could capture now. `video`: the local player shows one of the
  * Content's video files the server can read; `request` gives the file and time of the frame on
@@ -53,7 +61,7 @@ export function capturableAssetIds(media: readonly MediaAssetDto[]): string[] {
  * view cannot take figures).
  */
 export type FrameSource =
-  | { kind: "video"; contentId: string; request: () => { assetId: string; atMs: number }; capture: () => void }
+  | { kind: "video"; contentId: string; request: () => FrameRequest; capture: () => void }
   | { kind: "audio"; contentId: string };
 
 /**
@@ -96,12 +104,17 @@ export function useFrameSource(contentId: string): FrameSource | undefined {
   return source?.contentId === contentId ? source : undefined;
 }
 
-/** The file and time of the frame `video` shows now. */
-export function frameRequest(video: HTMLVideoElement, assetId: string, frameMs: number | undefined): { assetId: string; atMs: number } {
+/**
+ * The file and time of the frame `video` shows now, with the subtitles drawn over it now:
+ * both are taken in the same moment, so a subtitle changing later (playback going on, the
+ * display mode switched) never ends up in a frame it was not shown over.
+ */
+export function frameRequest(video: HTMLVideoElement, assetId: string, frameMs: number | undefined, subtitles?: FigureCaptureSubtitles): FrameRequest {
   const duration = video.duration;
   return {
     assetId,
     atMs: captureTimeMs({ currentMs: video.currentTime * 1000, durationMs: Number.isFinite(duration) && duration > 0 ? duration * 1000 : undefined, frameMs }),
+    ...(subtitles === undefined ? {} : { subtitles }),
   };
 }
 

@@ -3,6 +3,7 @@ import { FIGURE_WIDTH_DEFAULT, FIGURES_PER_CONTENT_MAX } from "../../shared/defa
 import {
   figureUploadMetaSchema,
   type FigureCaptureRequest,
+  type FigureCaptureSubtitles,
   type FigureDownloadRequest,
   type FigureDto,
   type FigureListDto,
@@ -12,17 +13,21 @@ import {
   type FigureUploadMeta,
   type FigureVersionRef,
 } from "../../shared/dto/figure.ts";
+import { subtitleCues } from "../../shared/subtitle-geometry.ts";
 import type { Content } from "../domain/content.ts";
 import { amberError } from "../domain/errors.ts";
+import { STYLED_ASS_PLAY_RES_Y, stillAssDocument, stillSubtitleAt, type StillSubtitle } from "../domain/export/ass.ts";
+import { speakerLabels } from "../domain/export/speaker-labels.ts";
 import { FIGURE_DELETED_RETENTION_MS, type ContentFigure } from "../domain/figure.ts";
 import { isVideoCache, type MediaAsset } from "../domain/media-asset.ts";
 import type { RequestPrincipal } from "../domain/user.ts";
 import type { MediaFiles } from "../pipeline/media-files.ts";
 import { assetPath, isOriginalMedia } from "../pipeline/stages/source-media.ts";
 import type { FileStore } from "../ports/file-store.ts";
-import type { LocalMediaIngest } from "../ports/local-media-ingest.ts";
+import type { LocalMediaIngest, SubtitledFrameIngest } from "../ports/local-media-ingest.ts";
 import type { Logger } from "../ports/logger.ts";
 import type { FigurePatch, Repository, RepositoryScope } from "../ports/repository.ts";
+import type { SubtitleFontMetrics } from "../ports/subtitle-font-metrics.ts";
 import { FigureDownloadService, type FigureDownloadFile } from "./figure-download.ts";
 import { figureFrameError, FigureImageProcessor, type FigureImage } from "./figure-images.ts";
 
@@ -31,7 +36,8 @@ export type FigureUploadPart = { kind: "field"; name: string; value: string } | 
 
 export interface FigureServiceOptions {
   repository: Repository;
-  ingest: LocalMediaIngest;
+  /** The service's own image processor (without `images`) draws subtitles only through the `SubtitledFrameIngest` methods. */
+  ingest: LocalMediaIngest & Partial<SubtitledFrameIngest>;
   /** Resolves a media asset of the Content to a readable file for frame capture. */
   media: MediaFiles;
   /** The data directory's file store; its scratch area holds each job's temporary files. */
@@ -55,6 +61,8 @@ export interface FigureServiceOptions {
   downloadConcurrency?: number;
   /** Largest download sent; `FIGURE_DOWNLOAD_MAX_BYTES` by default. */
   downloadMaxBytes?: number;
+  /** The bundled subtitle font's advances, which drawn subtitles break their lines by, as a subtitled video export does. */
+  fontMetrics?: SubtitleFontMetrics;
 }
 
 /** Expired deleted figures purged per transaction. */
@@ -171,20 +179,26 @@ export class FigureService {
   /**
    * A frame of one of the Content's videos: the original file, or a video cache, available
    * now. `atMs` is clamped to the media's length. Without `placement` the figure is placed by
-   * its capture time, after the figures already there.
+   * its capture time, after the figures already there. With `subtitles` (what the player
+   * showed) the subtitle on screen at that time is drawn in as a subtitled video export draws
+   * it; at a time without one the frame is taken exactly as without `subtitles`.
    */
   async capture(principal: RequestPrincipal, contentId: string, body: FigureCaptureRequest, signal: AbortSignal): Promise<FigureDto> {
     const owner = principal.userId;
-    const source = this.options.repository.withTransaction((scope) => {
-      ownedContent(scope, owner, contentId);
+    const { source, still } = this.options.repository.withTransaction((scope) => {
+      const content = ownedContent(scope, owner, contentId);
       this.ensureStarted();
       this.ensureRoom(scope, owner, contentId);
       if (body.placement !== undefined) this.checkAnchor(scope, owner, contentId, body.placement);
       const asset = captureSource(scope, owner, contentId, body.assetId);
       const atMs = asset.durationMs === undefined ? body.atMs : Math.min(body.atMs, asset.durationMs);
-      return { path: assetPath(asset, this.options.media), atMs };
+      const still = body.subtitles === undefined ? undefined : stillSubtitleOf(scope, owner, content, body.subtitles, atMs);
+      return { source: { path: assetPath(asset, this.options.media), atMs }, still };
     });
-    const image = await this.images.capture(owner, source, signal);
+    const image =
+      still === undefined
+        ? await this.images.capture(owner, source, signal)
+        : await this.images.captureWithSubtitles(owner, source, (size) => this.stillDocument(still, body.subtitles as FigureCaptureSubtitles, size), signal);
     return this.store(owner, contentId, image, {
       source: "capture",
       capturedAtMs: source.atMs,
@@ -365,6 +379,21 @@ export class FigureService {
     return total;
   }
 
+  /**
+   * The ASS of a subtitle drawn into a captured frame of `size` pixels: the canvas is
+   * `STYLED_ASS_PLAY_RES_Y` high and as wide as the frame's aspect asks, as for a subtitled
+   * video export of that picture, so sizes and positions scale with the frame.
+   */
+  private stillDocument(still: StillSubtitle, subtitles: FigureCaptureSubtitles, size: { width: number; height: number }): string {
+    const glyphs = this.options.fontMetrics?.advances();
+    return stillAssDocument(still, {
+      style: subtitles.style,
+      mode: subtitles.mode,
+      playRes: { width: Math.max(1, Math.round((STYLED_ASS_PLAY_RES_Y * size.width) / size.height)), height: STYLED_ASS_PLAY_RES_Y },
+      ...(glyphs === undefined ? {} : { glyphs }),
+    });
+  }
+
   /** Checked after the Content's ownership, so another user's request still learns nothing but `not_found`. */
   private ensureStarted(): void {
     if (this.options.backgroundReady?.() === false) startingUp();
@@ -463,6 +492,45 @@ function visibleFigure(scope: RepositoryScope, owner: string, figureId: string):
   const figure = scope.figures.get(owner, figureId);
   if (figure === undefined || scope.contents.get(owner, figure.contentId) === undefined) notFound();
   return figure;
+}
+
+/**
+ * The subtitle the player showed at `atMs`, or `undefined` in a gap. The revisions are checked
+ * as a subtitled video export checks them: both belong to this Content (`not_found`
+ * otherwise), the original is not itself a translation and the translation is one of it
+ * (`invalid_request` otherwise). The timeline is cut whole, as the player cuts it, so
+ * overlapping sentences and speaker labels match what was on screen; labels carry the names
+ * as they are now.
+ */
+function stillSubtitleOf(scope: RepositoryScope, owner: string, content: Content, subtitles: FigureCaptureSubtitles, atMs: number): StillSubtitle | undefined {
+  const revisionOf = (revisionId: string) => {
+    const revision = scope.transcripts.getRevision(owner, revisionId);
+    if (revision === undefined || revision.contentId !== content.id) {
+      throw amberError("not_found", "transcript revision not found");
+    }
+    return revision;
+  };
+  const original = revisionOf(subtitles.revisionId);
+  if (original.kind === "translated") {
+    invalid("subtitles.revisionId", "the original subtitles must not be a translation");
+  }
+  if (subtitles.translationRevisionId !== undefined) {
+    const translation = revisionOf(subtitles.translationRevisionId);
+    if (translation.kind !== "translated" || translation.parentRevisionId !== original.id) {
+      invalid("subtitles.translationRevisionId", "the translation is not a translation of the original subtitles");
+    }
+  }
+  const { mode } = subtitles;
+  const originalSegments = mode === "translation" ? [] : scope.transcripts.listSegments(owner, original.id);
+  const translationSegments = subtitles.translationRevisionId === undefined ? [] : scope.transcripts.listSegments(owner, subtitles.translationRevisionId);
+  const cues = subtitleCues(mode, originalSegments, translationSegments);
+  const labelled = subtitles.style.appearance.speaker !== undefined;
+  // One cue per sentence of the revision the mode shows, in that order.
+  const shown = mode === "translation" ? translationSegments : originalSegments;
+  return stillSubtitleAt(cues, atMs, {
+    style: subtitles.style,
+    ...(labelled ? { speakerLines: { ofCue: shown.map((segment) => segment.speakerId), labels: speakerLabels(scope.speakers.list(owner, content.id)) } } : {}),
+  });
 }
 
 /**

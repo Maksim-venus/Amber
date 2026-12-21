@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { FigureCaptureSubtitles } from "../../shared/dto/figure.ts";
 
 /**
  * What the `<video>` player tells a feature that draws on it or adds a control. `picture` is
@@ -15,6 +16,8 @@ export interface PlayerExtensionContext {
   playing: boolean;
   /** The media asset the player shows, when the page named one (a cached quality). */
   sourceId: string | undefined;
+  /** The subtitles the overlay draws over the picture now, as a frame capture names them; absent while it draws none. */
+  subtitles?: FigureCaptureSubtitles | undefined;
   container: HTMLElement | null;
   onMenuOpenChange: (open: boolean) => void;
 }

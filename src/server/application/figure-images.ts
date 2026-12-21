@@ -11,7 +11,7 @@ import type { FigureFrameProblem, FigureImageProblem } from "../../shared/dto/fi
 import { amberError, type AmberError } from "../domain/errors.ts";
 import { readImageSize, sniffImageType } from "../domain/figure-image.ts";
 import { FileTooLargeError, type FileStore } from "../ports/file-store.ts";
-import type { LocalMediaIngest } from "../ports/local-media-ingest.ts";
+import type { LocalMediaIngest, SubtitledFrameIngest } from "../ports/local-media-ingest.ts";
 import { FairSemaphore } from "../pipeline/fair-semaphore.ts";
 
 /**
@@ -64,7 +64,8 @@ export interface FigureImage {
 }
 
 export interface FigureImageProcessorOptions {
-  ingest: Pick<LocalMediaIngest, "captureFrame" | "normalizeImage">;
+  /** Without the `SubtitledFrameIngest` methods a capture can only take the frame as it is. */
+  ingest: Pick<LocalMediaIngest, "captureFrame" | "normalizeImage"> & Partial<SubtitledFrameIngest>;
   /** The data directory's store; jobs live under `FIGURE_SCRATCH_DIR`. */
   files: Pick<FileStore, "writeAtomic" | "read" | "remove" | "pathOf">;
   newId: () => string;
@@ -116,6 +117,52 @@ export class FigureImageProcessor {
       const image = await this.inSlot(owner, signal, () =>
         this.encode(job, FIGURE_LIMITS, (quality, output) => this.options.ingest.captureFrame(source, output, { maxLongEdge: FIGURE_LONG_EDGE_MAX_PX, quality }, signal), signal),
       );
+      if (image === undefined) {
+        throw figureFrameError("failed", "the frame stays over the byte limit at the lowest quality");
+      }
+      return image;
+    });
+  }
+
+  /**
+   * One frame of the video at `path` with subtitles drawn in: the frame is taken once, lossless
+   * and at full size, then `subtitles` gives the ASS document for its size in pixels and only
+   * drawing and encoding are repeated down the quality steps. The frame and the document are
+   * files of the job, gone with it.
+   */
+  async captureWithSubtitles(
+    owner: string,
+    source: { path: string; atMs: number },
+    subtitles: (size: { width: number; height: number }) => string,
+    signal: AbortSignal,
+  ): Promise<FigureImage> {
+    const { captureFrameLossless, subtitleImage } = this.options.ingest;
+    if (captureFrameLossless === undefined || subtitleImage === undefined) {
+      throw amberError("internal", "this image processor cannot draw subtitles", { code: "internal.tool_failed" });
+    }
+    const ingest = this.options.ingest;
+    return this.inJob(async (job) => {
+      const image = await this.inSlot(owner, signal, async () => {
+        const frameRef = `${job}/frame.png`;
+        let frame: { width: number; height: number } | undefined;
+        await this.options.files.writeAtomic(frameRef, async (partialPath) => {
+          frame = await captureFrameLossless.call(ingest, source, { path: partialPath }, signal);
+        });
+        if (frame === undefined) {
+          throw figureFrameError("failed", "the lossless frame reported no size");
+        }
+        const assRef = `${job}/subtitles.ass`;
+        await this.options.files.writeAtomic(assRef, new TextEncoder().encode(subtitles(frame)));
+        const input = { path: this.options.files.pathOf(frameRef) };
+        const document = { path: this.options.files.pathOf(assRef) };
+        signal.throwIfAborted();
+        return this.encode(
+          job,
+          FIGURE_LIMITS,
+          (quality, output) => subtitleImage.call(ingest, input, document, output, { maxLongEdge: FIGURE_LONG_EDGE_MAX_PX, quality }, signal),
+          signal,
+        );
+      });
       if (image === undefined) {
         throw figureFrameError("failed", "the frame stays over the byte limit at the lowest quality");
       }

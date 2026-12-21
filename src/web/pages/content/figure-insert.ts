@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { FIGURE_UPLOAD_MAX_BYTES, FIGURES_PER_CONTENT_MAX, SAVE_NOTICE_DISMISS_MS } from "../../../shared/defaults.ts";
 import type { FigureDto, FigureListDto } from "../../../shared/dto/figure.ts";
 import { ApiError } from "../../api/client.ts";
+import type { FrameRequest } from "../../player/figure-capture.ts";
 import { contentKeys } from "./content-data.ts";
 import { useReaderFigures, type FigureInsertTarget, type ReaderFigureApi } from "./figure-context.ts";
 import { rememberedFigureWidth, useCaptureFigure, useFigureActions, useUploadFigure } from "./figure-data.ts";
@@ -55,7 +56,7 @@ export function insertTarget(api: Pick<ReaderFigureApi, "captureTarget" | "targe
 /** What the menu fixed when it was opened: the paragraph an upload goes after, and the frame on screen with its place. */
 export interface FrozenInsert {
   target: FigureInsertTarget | undefined;
-  frame: { assetId: string; atMs: number; target: FigureInsertTarget | undefined } | undefined;
+  frame: (FrameRequest & { target: FigureInsertTarget | undefined }) | undefined;
 }
 
 /**
@@ -63,7 +64,7 @@ export interface FrozenInsert {
  * followed or the first in view, and the frame on screen with the paragraph its time falls in.
  * Playback or scrolling while the menu is open, or while a file is being picked, moves neither.
  */
-export function freezeInsert(api: Pick<ReaderFigureApi, "captureTarget" | "targetForTime"> | undefined, request: (() => { assetId: string; atMs: number }) | undefined): FrozenInsert {
+export function freezeInsert(api: Pick<ReaderFigureApi, "captureTarget" | "targetForTime"> | undefined, request: (() => FrameRequest) | undefined): FrozenInsert {
   if (api === undefined) return { target: undefined, frame: undefined };
   const frame = request?.();
   return { target: insertTarget(api), frame: frame === undefined ? undefined : { ...frame, target: api.targetForTime(frame.atMs) } };
@@ -240,8 +241,8 @@ function isAbort(error: unknown): boolean {
 
 /** The inserts the content page offers; each reports through `figureInsertStatus` and reveals what it created. */
 export interface FigureInserter {
-  /** A frame of `assetId` at `atMs`, placed at `target` (by its capture time when there is none). */
-  capture(input: { assetId: string; atMs: number; target: FigureInsertTarget | undefined; origin: FigureInsertOrigin }): Promise<FigureDto | undefined>;
+  /** A frame of `assetId` at `atMs` with the `subtitles` shown over it, placed at `target` (by its capture time when there is none). */
+  capture(input: FrameRequest & { target: FigureInsertTarget | undefined; origin: FigureInsertOrigin }): Promise<FigureDto | undefined>;
   /** An image file picked or pasted, placed at `target`. Checked here first, then sent; cancellable while sent. */
   upload(input: { file: Blob; target: FigureInsertTarget; origin: FigureInsertOrigin; kind: "upload" | "paste" }): Promise<FigureDto | undefined>;
   /** Brings back a recently deleted figure. */
@@ -291,13 +292,18 @@ export function useFigureInserter(contentId: string): FigureInserter {
       }
     };
     return {
-      capture: async ({ assetId, atMs, target, origin }) => {
+      capture: async ({ assetId, atMs, subtitles, target, origin }) => {
         if (atLimit()) {
           figureInsertStatus.fail({ contentId, origin, kind: "capture", message: limitText() });
           return undefined;
         }
         const widthRatio = rememberedFigureWidth();
-        return run("capture", origin, () => latest.current.capture({ assetId, atMs, widthRatio, ...(target === undefined ? {} : { placement: target.placement }) }), false);
+        return run(
+          "capture",
+          origin,
+          () => latest.current.capture({ assetId, atMs, widthRatio, ...(target === undefined ? {} : { placement: target.placement }), ...(subtitles === undefined ? {} : { subtitles }) }),
+          false,
+        );
       },
       upload: async ({ file, target, origin, kind }) => {
         if (atLimit()) {

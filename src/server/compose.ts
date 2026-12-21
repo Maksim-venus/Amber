@@ -357,9 +357,12 @@ export async function compose(config: ComposeConfig): Promise<Composition> {
   });
 
   const runner = new NodeProcessRunner();
-  const ingest = new FfmpegMediaIngest({ runner, binDir: config.binDir, env: childProcessEnv(config.env) });
   // The bundled fonts directory sits beside AMBER_BIN_DIR in the runtime assets.
   const fontsDir = join(dirname(config.binDir), "fonts");
+  // Frame captures draw the player's subtitles with the same fonts as a subtitled video export.
+  const ingest = new FfmpegMediaIngest({ runner, binDir: config.binDir, env: childProcessEnv(config.env), fontsDir });
+  // Styled subtitles break their lines by these advances, in exports and in captured frames alike.
+  const subtitleFontMetrics = new BundledFontMetrics(join(fontsDir, SUBTITLE_FONT_FILE), lateLogger(() => appLogger?.child({ component: "export" })));
   const subtitleFont = new BundledSubtitleFont(join(fontsDir, SUBTITLE_FONT_FILE));
   const readerFonts = bundledReaderFonts(fontsDir);
   const muxer = new FfmpegSubtitleMuxer({ runner, binDir: config.binDir, fontPath: subtitleFont.path, env: childProcessEnv(config.env) });
@@ -564,7 +567,7 @@ export async function compose(config: ComposeConfig): Promise<Composition> {
   const exports = new ExportService({
     repository,
     version: packageJson.version,
-    fontMetrics: new BundledFontMetrics(join(fontsDir, SUBTITLE_FONT_FILE), lateLogger(() => appLogger?.child({ component: "export" }))),
+    fontMetrics: subtitleFontMetrics,
   });
   const clientMedia = new ClientMediaTaskService({
     repository,
@@ -641,6 +644,7 @@ export async function compose(config: ComposeConfig): Promise<Composition> {
     images,
     media,
     files,
+    fontMetrics: subtitleFontMetrics,
     logger: lateLogger(() => appLogger?.child({ component: "figures" })),
     // Declared further down; read only once requests arrive.
     backgroundReady: () => backgroundReady,

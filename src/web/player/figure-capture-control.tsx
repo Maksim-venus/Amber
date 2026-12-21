@@ -46,12 +46,15 @@ function CaptureAgent(props: { contentId: string; context: PlayerExtensionContex
   const video = context.video;
   const assetId = capturable(context, props.ids) ? context.sourceId : undefined;
   const audioOnly = context.audioOnly;
+  // Read at the press, never captured by the effect: the subtitles change without the frame source being set again.
+  const latestSubtitles = useRef(context.subtitles);
+  latestSubtitles.current = context.subtitles;
 
   useEffect(() => {
     if (audioOnly) return frameSources.set({ kind: "audio", contentId });
     if (video === null || assetId === undefined) return undefined;
     const tracker = trackPresentedFrame(video);
-    const request = () => frameRequest(video, assetId, tracker.frameMs());
+    const request = () => frameRequest(video, assetId, tracker.frameMs(), latestSubtitles.current);
     const clear = frameSources.set({
       kind: "video",
       contentId,

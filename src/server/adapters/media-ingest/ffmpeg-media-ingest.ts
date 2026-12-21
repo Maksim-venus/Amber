@@ -6,9 +6,10 @@ import { FIGURE_JPEG_QSCALE, FIGURE_PIXELS_MAX, FIGURE_PROCESS_TIMEOUT_MS, MEDIA
 import type { FigureFrameProblem, FigureImageProblem } from "../../../shared/dto/figure.ts";
 import { amberError } from "../../domain/errors.ts";
 import { readImageSize, sniffImageType, webpHasAlpha } from "../../domain/figure-image.ts";
-import type { LocalMediaIngest, MediaProbe } from "../../ports/local-media-ingest.ts";
+import type { LocalMediaIngest, MediaProbe, SubtitledFrameIngest } from "../../ports/local-media-ingest.ts";
 import type { ProcessResult, ProcessRunner, ProcessSpec } from "../../ports/process-runner.ts";
 import { formatMatchesFamily, sniffContainer, SUPPORTED_FORMATS } from "./container-sniff.ts";
+import { escapeFilterValue } from "./ffmpeg-burner.ts";
 
 export interface FfmpegMediaIngestOptions {
   runner: ProcessRunner;
@@ -18,6 +19,8 @@ export interface FfmpegMediaIngestOptions {
   env: Readonly<Record<string, string>>;
   /** Deadline of one frame capture or image normalization; `FIGURE_PROCESS_TIMEOUT_MS` unless a test shortens it. */
   figureTimeoutMs?: number;
+  /** The bundled fonts directory libass draws subtitles with; without it no subtitles can be drawn into a frame. */
+  fontsDir?: string;
 }
 
 interface FfprobeOutput {
@@ -73,14 +76,14 @@ function unsupported(reason: string): Error {
  * below one pixel, so an extreme aspect ratio still encodes), every metadata dropped, alpha
  * kept when the source has it. The filter is built from validated integers only.
  */
-function webpOutputArgs(options: { maxLongEdge: number; quality: number }): string[] {
+function webpOutputArgs(options: { maxLongEdge: number; quality: number }, before?: string): string[] {
   const { maxLongEdge, quality } = options;
   if (!Number.isInteger(maxLongEdge) || maxLongEdge <= 0 || !Number.isInteger(quality) || quality < 0 || quality > 100) {
     throw new TypeError(`invalid figure encoding ${maxLongEdge} / ${quality}`);
   }
   const factor = `min(1,${maxLongEdge}/max(iw,ih))`;
   return [
-    "-vf", `scale=w='max(1,round(iw*${factor}))':h='max(1,round(ih*${factor}))'`,
+    "-vf", `${before === undefined ? "" : `${before},`}scale=w='max(1,round(iw*${factor}))':h='max(1,round(ih*${factor}))'`,
     "-map_metadata", "-1", "-map_chapters", "-1",
     "-c:v", "libwebp", "-quality", String(quality),
     "-f", "webp",
@@ -124,6 +127,14 @@ function downloadOutputArgs(format: "png" | "jpeg", hasAlpha: boolean): string[]
   ];
 }
 
+/**
+ * Output arguments of a lossless frame: full size, RGB, every pixel kept, so subtitles are
+ * drawn on exactly the picture `captureFrame` would encode. Light compression: the file only
+ * lives until the subtitled image is encoded from it, and zlib's default level would spend
+ * most of a capture's time squeezing a 1080p frame.
+ */
+const LOSSLESS_FRAME_ARGS = ["-pix_fmt", "rgb24", "-c:v", "png", "-compression_level", "1"] as const;
+
 /** Container families that never carry a picture. */
 const AUDIO_ONLY_FAMILIES: ReadonlySet<string> = new Set(["wav", "mp3", "flac"]);
 
@@ -157,6 +168,31 @@ async function readWebp(path: string): Promise<{ width: number; height: number; 
   if (bytes.length === 0) return "empty";
   const size = sniffImageType(bytes) === "webp" ? readImageSize(bytes, "webp", { fileBytes: bytes.length }) : undefined;
   return size === undefined ? undefined : { width: size.width, height: size.height, bytes: bytes.length };
+}
+
+/** PNG signature plus the IHDR chunk, which holds the size. */
+const PNG_HEADER_BYTES = 33;
+
+/** Like `readWebp`, for the PNG of a lossless frame: only its header is read. */
+async function readPng(path: string): Promise<{ width: number; height: number; bytes: number } | "empty" | undefined> {
+  let handle;
+  try {
+    handle = await open(path, "r");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return "empty";
+    throw error;
+  }
+  try {
+    const { size } = await handle.stat();
+    if (size === 0) return "empty";
+    const head = Buffer.alloc(PNG_HEADER_BYTES);
+    const { bytesRead } = await handle.read(head, 0, PNG_HEADER_BYTES, 0);
+    const bytes = head.subarray(0, bytesRead);
+    const dimensions = sniffImageType(bytes) === "png" ? readImageSize(bytes, "png") : undefined;
+    return dimensions === undefined ? undefined : { width: dimensions.width, height: dimensions.height, bytes: size };
+  } finally {
+    await handle.close();
+  }
 }
 
 async function removeQuietly(path: string): Promise<void> {
@@ -203,7 +239,7 @@ function durationMsOf(output: FfprobeOutput): number | undefined {
 }
 
 /** LocalMediaIngest over the bundled ffprobe / ffmpeg. */
-export class FfmpegMediaIngest implements LocalMediaIngest {
+export class FfmpegMediaIngest implements LocalMediaIngest, SubtitledFrameIngest {
   private readonly options: FfmpegMediaIngestOptions;
 
   constructor(options: FfmpegMediaIngestOptions) {
@@ -326,6 +362,86 @@ export class FfmpegMediaIngest implements LocalMediaIngest {
     options: { maxLongEdge: number; quality: number },
     signal: AbortSignal,
   ): Promise<{ width: number; height: number; bytes: number }> {
+    return this.grabFrame(input, output, signal, {
+      encode: () => webpOutputArgs(options),
+      format: ["-f", "webp"],
+      read: readWebp,
+      unreadable: "ffmpeg wrote no readable WebP",
+    });
+  }
+
+  async captureFrameLossless(
+    input: { path: string; atMs: number },
+    output: { path: string },
+    signal: AbortSignal,
+  ): Promise<{ width: number; height: number; bytes: number }> {
+    return this.grabFrame(input, output, signal, {
+      encode: () => [...LOSSLESS_FRAME_ARGS],
+      format: SINGLE_IMAGE_OUTPUT,
+      read: readPng,
+      unreadable: "ffmpeg wrote no readable PNG",
+    });
+  }
+
+  async subtitleImage(
+    input: { path: string },
+    subtitles: { path: string },
+    output: { path: string },
+    options: { maxLongEdge: number; quality: number },
+    signal: AbortSignal,
+  ): Promise<{ width: number; height: number; bytes: number }> {
+    const failed = (message: string): Error => amberError("invalid_request", message, { code: "invalid_request.figure_frame", details: { reason: "failed" satisfies FigureFrameProblem } });
+    const fontsDir = this.options.fontsDir;
+    if (fontsDir === undefined) {
+      throw amberError("internal", "no fonts directory to draw subtitles with", { code: "internal.tool_failed" });
+    }
+    // The subtitles filter as a subtitled video export writes it: the bundled fonts, Unicode
+    // line breaking and end-of-line filling, so the picture shows what the export would.
+    const drawn = `subtitles=filename=${escapeFilterValue(subtitles.path)}:fontsdir=${escapeFilterValue(fontsDir)}:wrap_unicode=1:force_style=WrapStyle=1`;
+    const result = await this.runFigureTool(
+      [
+        "-nostdin", "-v", "error", "-y",
+        ...FIGURE_INPUT_GUARDS,
+        // Named, so the bytes are only ever read as the PNG this adapter wrote.
+        "-f", "png_pipe",
+        "-i", fileUrl(input.path),
+        "-map", "0:v:0", "-frames:v", "1",
+        ...webpOutputArgs(options, drawn),
+        fileUrl(output.path),
+      ],
+      output.path,
+      signal,
+      () => failed("drawing subtitles into the frame timed out"),
+    );
+    if (result.exitCode !== 0) {
+      await removeQuietly(output.path);
+      throw failed(`ffmpeg exited with ${result.exitCode ?? result.signal}`);
+    }
+    const written = await readWebp(output.path);
+    if (written === "empty" || written === undefined) {
+      await removeQuietly(output.path);
+      throw failed("ffmpeg wrote no readable WebP");
+    }
+    return written;
+  }
+
+  /**
+   * One frame of `input` at `atMs` to `output.path`, encoded by `encode()`: the container is
+   * named from the leading bytes, the input guards apply, and a time past the last frame takes
+   * the last one. `format` names the muxer of the seeking pass; the fallback pass always keeps
+   * overwriting a single image.
+   */
+  private async grabFrame(
+    input: { path: string; atMs: number },
+    output: { path: string },
+    signal: AbortSignal,
+    encoding: {
+      encode: () => string[];
+      format: readonly string[];
+      read: (path: string) => Promise<{ width: number; height: number; bytes: number } | "empty" | undefined>;
+      unreadable: string;
+    },
+  ): Promise<{ width: number; height: number; bytes: number }> {
     if (!Number.isFinite(input.atMs) || input.atMs < 0) {
       throw new TypeError(`invalid frame time ${input.atMs}`);
     }
@@ -344,15 +460,15 @@ export class FfmpegMediaIngest implements LocalMediaIngest {
     const inputArgs = [...FIGURE_INPUT_GUARDS, "-f", family.ffprobeFormats[0] as string, "-i", fileUrl(input.path), "-map", "0:V:0", "-an", "-sn", "-dn"];
     const capture = async (seek: readonly string[], frameArgs: readonly string[], format: readonly string[]): Promise<ProcessResult> =>
       this.runFigureTool(
-        ["-nostdin", "-v", "error", "-y", ...seek, ...inputArgs, ...frameArgs, ...webpOutputArgs(options), ...format, fileUrl(output.path)],
+        ["-nostdin", "-v", "error", "-y", ...seek, ...inputArgs, ...frameArgs, ...encoding.encode(), ...format, fileUrl(output.path)],
         output.path,
         signal,
         () => frameError("failed", "frame capture timed out"),
       );
     // `-ss` before `-i` seeks the input accurately: the first frame at or after `atMs`.
     // `0:V` skips cover art, which is stored as a video stream but is not the picture.
-    let result = await capture(["-ss", secondsOf(input.atMs)], ["-frames:v", "1"], ["-f", "webp"]);
-    if (result.exitCode === 0 && (await readWebp(output.path)) === "empty") {
+    let result = await capture(["-ss", secondsOf(input.atMs)], ["-frames:v", "1"], encoding.format);
+    if (result.exitCode === 0 && (await encoding.read(output.path)) === "empty") {
       // Seeking past the last frame is not an error to ffmpeg: it exits 0 and writes nothing. The
       // media's end (where a time clamped to its length lands) still shows its last frame, so take
       // that: decode the final stretch and keep overwriting one image file with each frame.
@@ -365,14 +481,14 @@ export class FfmpegMediaIngest implements LocalMediaIngest {
       }
       throw frameError("failed", `ffmpeg exited with ${result.exitCode ?? result.signal}`);
     }
-    const written = await readWebp(output.path);
+    const written = await encoding.read(output.path);
     if (written === "empty") {
       await removeQuietly(output.path);
       throw frameError("past_end", "no frame at or after the requested time, nor at the end");
     }
     if (written === undefined) {
       await removeQuietly(output.path);
-      throw frameError("failed", "ffmpeg wrote no readable WebP");
+      throw frameError("failed", encoding.unreadable);
     }
     return written;
   }

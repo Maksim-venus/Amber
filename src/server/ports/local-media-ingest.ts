@@ -106,3 +106,32 @@ export interface LocalMediaIngest {
    */
   sniffContainer(path: string): Promise<{ mimeTypes: readonly string[] } | undefined>;
 }
+
+/**
+ * Frames with subtitles drawn in, for a capture that keeps the subtitles the player showed
+ * over it. Kept apart from `LocalMediaIngest` because only frame capture needs it; the FFmpeg
+ * adapter implements both.
+ */
+export interface SubtitledFrameIngest {
+  /**
+   * The frame `captureFrame` would take at `atMs` (same container naming, input guards,
+   * stream choice, seek and end-of-media fallback, the picture turned upright), written to
+   * `output.path` as a lossless RGB PNG at its full size, for subtitles to be drawn on. The
+   * size is read from the PNG's own header; the video is never probed. Errors as for
+   * `captureFrame`.
+   */
+  captureFrameLossless(input: { path: string; atMs: number }, output: { path: string }, signal: AbortSignal): Promise<{ width: number; height: number; bytes: number }>;
+  /**
+   * The PNG at `input.path` (written by `captureFrameLossless`) with the ASS document at
+   * `subtitles.path` drawn in by libass with the bundled fonts, exactly as a subtitled video
+   * export draws it, then encoded like `captureFrame`: WebP at `quality`, the longer edge at
+   * most `maxLongEdge`. Any failure is `invalid_request.figure_frame` (`failed`); same deadline.
+   */
+  subtitleImage(
+    input: { path: string },
+    subtitles: { path: string },
+    output: { path: string },
+    options: { maxLongEdge: number; quality: number },
+    signal: AbortSignal,
+  ): Promise<{ width: number; height: number; bytes: number }>;
+}

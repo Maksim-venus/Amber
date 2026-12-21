@@ -226,7 +226,7 @@ export function FigureInsertMenu(): ReactNode {
   const capture = (): void => {
     const frame = frozen.current.frame;
     if (frame === undefined) return;
-    void inserter.capture({ assetId: frame.assetId, atMs: frame.atMs, target: frame.target, origin: "reader" });
+    void inserter.capture({ assetId: frame.assetId, atMs: frame.atMs, target: frame.target, origin: "reader", ...(frame.subtitles === undefined ? {} : { subtitles: frame.subtitles }) });
   };
   const upload = (file: File | undefined): void => {
     const target = frozen.current.target;

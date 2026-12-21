@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { FIGURE_CAPTION_MAX_CHARS, FIGURE_WIDTH_MIN_RATIO, FIGURES_PER_CONTENT_MAX } from "../defaults.ts";
+import { subtitleStyleSchema } from "../subtitle-style.ts";
+import { subtitleTrackFields, subtitleTrackPairing } from "./media.ts";
 
 const idSchema = z.string().min(1).max(64);
 const msSchema = z.number().int().nonnegative();
@@ -86,9 +88,20 @@ export const figureListDtoSchema = z
 export type FigureListDto = z.infer<typeof figureListDtoSchema>;
 
 /**
+ * The subtitles the player showed over the frame when it was captured, named as a burn names
+ * them, with the look they had there. The server draws the one subtitle shown at the capture
+ * time into the frame; at a time without one the frame is captured as it is.
+ */
+export const figureCaptureSubtitlesSchema = z
+  .object({ ...subtitleTrackFields, style: subtitleStyleSchema })
+  .strict()
+  .refine(subtitleTrackPairing.check, subtitleTrackPairing.params);
+export type FigureCaptureSubtitles = z.infer<typeof figureCaptureSubtitlesSchema>;
+
+/**
  * `POST /api/contents/:id/figures/capture`: a frame of `assetId` (a video file of this Content
  * the server can read) at `atMs`, clamped to the media's length. Without `placement` the figure
- * is placed by its capture time.
+ * is placed by its capture time. With `subtitles` the subtitle shown at that time is drawn in.
  */
 export const figureCaptureRequestSchema = z
   .object({
@@ -96,6 +109,7 @@ export const figureCaptureRequestSchema = z
     atMs: msSchema,
     placement: figurePlacementSchema.exactOptional(),
     widthRatio: figureWidthSchema.exactOptional(),
+    subtitles: figureCaptureSubtitlesSchema.exactOptional(),
   })
   .strict();
 export type FigureCaptureRequest = z.infer<typeof figureCaptureRequestSchema>;

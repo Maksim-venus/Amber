@@ -9,6 +9,8 @@ import { NodeProcessRunner } from "../../../../src/server/adapters/process-runne
 import { isAmberError } from "../../../../src/server/domain/errors.ts";
 import { inspectPackWebp, readImageSize, sniffImageType, webpHasAlpha } from "../../../../src/server/domain/figure-image.ts";
 import { childProcessEnv } from "../../../../src/server/ports/process-runner.ts";
+import { stillAssDocument } from "../../../../src/server/domain/export/ass.ts";
+import { defaultSubtitleAppearance, defaultSubtitlePlacement } from "../../../../src/shared/subtitle-style.ts";
 import {
   animatedPng,
   animatedWebp,
@@ -324,6 +326,73 @@ describe("FfmpegMediaIngest figures", () => {
 
     it("reports a vanished input as media_missing", async () => {
       expect(await codeOf(ingest().captureFrame({ path: join(dir, "gone.mp4"), atMs: 0 }, { path: join(dir, "x.webp") }, encoding, signal()))).toBe("media_missing");
+    });
+  });
+
+  describe("subtitled frames", () => {
+    let dir: string;
+    let video: string;
+    const fontsDir = (): string => join(toolsBinDir(), "..", "fonts");
+    const subtitled = (): FfmpegMediaIngest =>
+      new FfmpegMediaIngest({ runner: new NodeProcessRunner(), binDir: toolsBinDir(), env: childProcessEnv(process.env), fontsDir: fontsDir() });
+    const style = { appearance: defaultSubtitleAppearance(), placement: defaultSubtitlePlacement() };
+    beforeAll(() => {
+      dir = tempDataDir("amber-subtitled-");
+      video = join(dir, "flat-1080p.mp4");
+      // A flat grey picture: anything drawn on it shows, and nothing else changes.
+      ffmpeg(["-f", "lavfi", "-i", "color=c=gray:s=1920x1080:r=25:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", video]);
+    });
+
+    /** Pixels of a band of rows (a grey image of `width` columns) differing by more than `threshold`. */
+    function changed(a: Buffer, b: Buffer, width: number, rows: [number, number], threshold = 40): number {
+      let count = 0;
+      for (let index = rows[0] * width; index < rows[1] * width; index += 1) {
+        if (Math.abs((a[index] ?? 0) - (b[index] ?? 0)) > threshold) count += 1;
+      }
+      return count;
+    }
+
+    it("takes the frame captureFrame would take, lossless at its full size, its size read from the PNG", async () => {
+      const output = join(dir, "frame.png");
+      const result = await subtitled().captureFrameLossless({ path: video, atMs: 500 }, { path: output }, signal());
+      const bytes = readFileSync(output);
+      expect(sniffImageType(bytes)).toBe("png");
+      expect(result).toEqual({ width: 1920, height: 1080, bytes: bytes.length });
+      // Past the end it falls back to the last frame, as captureFrame does.
+      expect(await subtitled().captureFrameLossless({ path: video, atMs: 60_000 }, { path: join(dir, "end.png") }, signal())).toMatchObject({ width: 1920, height: 1080 });
+    });
+
+    it("draws the subtitle into the frame's subtitle area and changes neither the size nor the rest of the picture", async () => {
+      const plain = join(dir, "plain.webp");
+      expect(await subtitled().captureFrame({ path: video, atMs: 500 }, { path: plain }, encoding, signal())).toMatchObject({ width: 1920, height: 1080 });
+      const frame = join(dir, "frame-for-subtitles.png");
+      const size = await subtitled().captureFrameLossless({ path: video, atMs: 500 }, { path: frame }, signal());
+      const ass = join(dir, "still.ass");
+      writeFileSync(
+        ass,
+        stillAssDocument(
+          { kind: "plain", slice: { startMs: 400, endMs: 1_600, original: "截图里的字幕 Subtitle in the frame" } },
+          { style, mode: "original", playRes: { width: Math.round((1080 * size.width) / size.height), height: 1080 } },
+        ),
+      );
+      const output = join(dir, "subtitled.webp");
+      const result = await subtitled().subtitleImage({ path: frame }, { path: ass }, { path: output }, encoding, signal());
+      const bytes = readFileSync(output);
+      expect(result).toEqual({ width: 1920, height: 1080, bytes: bytes.length });
+      expect(inspectPackWebp(bytes)).toEqual({ ok: true, width: 1920, height: 1080 });
+      const before = decodePixels(plain, "gray");
+      const after = decodePixels(output, "gray");
+      // The default placement is near the bottom: text there, the upper half untouched.
+      expect(changed(before, after, 1920, [800, 1080])).toBeGreaterThan(1_000);
+      expect(changed(before, after, 1920, [0, 540])).toBe(0);
+    });
+
+    it("cannot draw subtitles without the fonts directory", async () => {
+      const frame = join(dir, "frame-nofonts.png");
+      await subtitled().captureFrameLossless({ path: video, atMs: 0 }, { path: frame }, signal());
+      const ass = join(dir, "nofonts.ass");
+      writeFileSync(ass, stillAssDocument({ kind: "plain", slice: { startMs: 0, endMs: 1_000, original: "x" } }, { style, mode: "original", playRes: { width: 1920, height: 1080 } }));
+      expect(await codeOf(ingest().subtitleImage({ path: frame }, { path: ass }, { path: join(dir, "nofonts.webp") }, encoding, signal()))).toBe("internal.tool_failed");
     });
   });
 

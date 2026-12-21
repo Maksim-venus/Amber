@@ -21,6 +21,7 @@ import { queryKeys, useMe } from "../../api/queries.ts";
 import { ErrorView } from "../../components/error-view.tsx";
 import { burnFileName, burnOutputsKey, fetchBurnOutputs, saveBurnProduct } from "../../desktop/burn-outputs.ts";
 import { upgradeTrackPref, useSubtitlePrefs, type SubtitleTrackPref } from "../../player/subtitle-prefs.ts";
+import { subtitleTrackRequest } from "../../player/subtitle-request.ts";
 import { Button, buttonClass } from "../../ui/button.tsx";
 import { Radio } from "../../ui/checkbox.tsx";
 import { Modal } from "../../ui/modal.tsx";
@@ -118,8 +119,8 @@ export function burnRequest(
     style: output.style,
     ...(sourceAssetId === undefined ? {} : { sourceAssetId }),
   };
-  if (mode === "original") return { revisionId: original.id, mode, ...choice };
-  return translationId === undefined ? undefined : { revisionId: original.id, translationRevisionId: translationId, mode, ...choice };
+  const track = subtitleTrackRequest(original.id, mode, translationId);
+  return track === undefined ? undefined : { ...track, ...choice };
 }
 
 /**

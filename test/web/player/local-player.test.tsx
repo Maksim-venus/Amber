@@ -6,6 +6,9 @@ import type { AdvanceResult } from "../../../src/web/player/list-loop.ts";
 import { LocalPlayer } from "../../../src/web/player/local-player.tsx";
 import { PlayerController, PlayerControllerProvider } from "../../../src/web/player/player-controller.tsx";
 import type { EndBehavior, PlayerSettings } from "../../../src/web/player/player-settings.ts";
+import type { PlayerExtensionContext } from "../../../src/web/player/player-extensions.ts";
+import type { SubtitleTrackModel } from "../../../src/web/player/subtitle-overlay.tsx";
+import { defaultSubtitleAppearance, defaultSubtitlePlacement } from "../../../src/shared/subtitle-style.ts";
 
 const settings = vi.hoisted(() => ({ endBehavior: "pause" as EndBehavior, autoplay: false }));
 
@@ -18,6 +21,9 @@ vi.mock("../../../src/web/player/player-settings.ts", () => ({
 const menus = vi.hoisted(() => ({ containers: [] as Array<HTMLElement | null> }));
 vi.mock("../../../src/web/player/player-menus.tsx", () => ({
   PLAYBACK_RATES: [2, 1.5, 1.25, 1, 0.75, 0.5],
+  // The subtitle menu's classes, for the tests that give the player subtitles.
+  PLAYER_MENU_CONTENT_CLASS: "",
+  PLAYER_MENU_ITEM_CLASS: "",
   PlaybackRateMenu: (props: { rate: number; onRate: (rate: number) => void; container: HTMLElement | null; onOpenChange?: (open: boolean) => void }) => {
     menus.containers.push(props.container);
     return (
@@ -1187,5 +1193,61 @@ describe("LocalPlayer handing failed sources to the page", () => {
     const started = playable(second);
     fireEvent.loadedMetadata(second);
     expect(started.play).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("LocalPlayer subtitles for extensions", () => {
+  const track = (overrides: Partial<SubtitleTrackModel>): SubtitleTrackModel => ({
+    mode: "off",
+    setMode: () => undefined,
+    originals: [],
+    originalId: "r1",
+    setOriginal: () => undefined,
+    translations: [],
+    translationId: undefined,
+    translationLocked: false,
+    followTranslation: () => undefined,
+    lockTranslation: () => undefined,
+    goTranslate: () => undefined,
+    status: "ready",
+    retry: () => undefined,
+    slices: [],
+    fontFallback: false,
+    appearance: defaultSubtitleAppearance(),
+    setAppearance: () => undefined,
+    resetAppearance: () => undefined,
+    placement: defaultSubtitlePlacement(),
+    placementOverridden: false,
+    setPlacement: () => undefined,
+    setDefaultPlacement: () => undefined,
+    resetPlacement: () => undefined,
+    editing: false,
+    startEditing: () => undefined,
+    stopEditing: () => undefined,
+    ...overrides,
+  });
+
+  it("tells extensions what the overlay draws, as a capture names it, and nothing while it is off or not ready", () => {
+    const seen: Array<PlayerExtensionContext["subtitles"]> = [];
+    const extensions = {
+      pictureLayers: (context: PlayerExtensionContext) => {
+        seen.push(context.subtitles);
+        return null;
+      },
+    };
+    const style = { appearance: defaultSubtitleAppearance(), placement: defaultSubtitlePlacement() };
+    const first = show({ src: "/fixture.mp4", extensions, subtitles: track({ mode: "bilingual", translationId: "t1" }) });
+    expect(seen.at(-1)).toEqual({ revisionId: "r1", translationRevisionId: "t1", mode: "bilingual", style });
+    first.unmount();
+    const original = show({ src: "/fixture.mp4", extensions, subtitles: track({ mode: "original" }) });
+    expect(seen.at(-1)).toEqual({ revisionId: "r1", mode: "original", style });
+    original.unmount();
+    for (const off of [track({ mode: "off", status: "off" }), track({ mode: "original", status: "loading" }), track({ mode: "original", status: "empty" })]) {
+      const view = show({ src: "/fixture.mp4", extensions, subtitles: off });
+      expect(seen.at(-1)).toBeUndefined();
+      view.unmount();
+    }
+    show({ src: "/fixture.mp4", extensions });
+    expect(seen.at(-1)).toBeUndefined();
   });
 });

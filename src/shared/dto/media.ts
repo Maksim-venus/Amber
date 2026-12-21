@@ -120,6 +120,24 @@ export const cacheMediaInspectDtoSchema = z
 export type CacheMediaInspectDto = z.infer<typeof cacheMediaInspectDtoSchema>;
 
 /**
+ * Which subtitles are drawn, as a burn names them: `original` shows `revisionId`; `translation`
+ * the translation alone and `bilingual` both lines, where `translationRevisionId` is a
+ * translation whose parent is `revisionId`. A frame capture that draws the player's subtitles
+ * names them with the same fields.
+ */
+export const subtitleTrackFields = {
+  revisionId: idSchema,
+  translationRevisionId: idSchema.exactOptional(),
+  mode: z.enum(BURN_MODES),
+};
+
+/** `translationRevisionId` comes exactly with the modes that show a translation. */
+export const subtitleTrackPairing = {
+  check: (body: { mode: (typeof BURN_MODES)[number]; translationRevisionId?: string }): boolean => (body.mode === "original") === (body.translationRevisionId === undefined),
+  params: { message: "translationRevisionId is required for the translation and bilingual modes and only for them", path: ["translationRevisionId"] },
+};
+
+/**
  * `POST /api/contents/:id/burn` [client], the subtitled video export: no output
  * path is accepted. `original` uses `revisionId`; `translation` the translation alone and
  * `bilingual` both lines, where `translationRevisionId` must be a translation whose parent is
@@ -131,9 +149,7 @@ export type CacheMediaInspectDto = z.infer<typeof cacheMediaInspectDtoSchema>;
  */
 export const burnRequestSchema = z
   .object({
-    revisionId: idSchema,
-    translationRevisionId: idSchema.exactOptional(),
-    mode: z.enum(BURN_MODES),
+    ...subtitleTrackFields,
     delivery: z.enum(SUBTITLE_DELIVERIES).exactOptional(),
     container: z.enum(SUBTITLE_VIDEO_CONTAINERS).exactOptional(),
     style: subtitleStyleSchema.exactOptional(),
@@ -144,10 +160,7 @@ export const burnRequestSchema = z
     message: "sourceAssetId needs delivery, container and style",
     path: ["sourceAssetId"],
   })
-  .refine((body) => (body.mode === "original") === (body.translationRevisionId === undefined), {
-    message: "translationRevisionId is required for translation and bilingual burns and only for them",
-    path: ["translationRevisionId"],
-  })
+  .refine(subtitleTrackPairing.check, subtitleTrackPairing.params)
   .refine((body) => [body.delivery, body.container, body.style].every((field) => field === undefined) || [body.delivery, body.container, body.style].every((field) => field !== undefined), {
     message: "delivery, container and style are given together or not at all",
     path: ["delivery"],

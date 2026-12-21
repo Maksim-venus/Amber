@@ -1,7 +1,8 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FIGURE_UPLOAD_MAX_BYTES, FIGURES_PER_CONTENT_MAX } from "../../../../src/shared/defaults.ts";
-import { figureUploadMetaSchema, type FigureDto } from "../../../../src/shared/dto/figure.ts";
+import { figureUploadMetaSchema, type FigureCaptureSubtitles, type FigureDto } from "../../../../src/shared/dto/figure.ts";
+import { defaultSubtitleAppearance, defaultSubtitlePlacement } from "../../../../src/shared/subtitle-style.ts";
 import { figureInsertStatus } from "../../../../src/web/pages/content/figure-insert.ts";
 import { FigureInsertMenu, statusAlignEnd } from "../../../../src/web/pages/content/figure-insert-menu.tsx";
 import type { ReaderFigureApi } from "../../../../src/web/pages/content/figure-context.ts";
@@ -162,6 +163,35 @@ describe("FigureInsertMenu", () => {
       await waitFor(() => expect(posts(server.calls, "/figures/capture")).toHaveLength(1));
       expect(posts(server.calls, "/figures/capture")[0]?.body).toEqual({ assetId: "A1", atMs: 5_000, widthRatio: 0.7, placement: targetAfter("t5000", 5_000).placement });
       await waitFor(() => expect(api.revealFigure).toHaveBeenCalledWith("SHOT"));
+    } finally {
+      clear();
+    }
+  });
+
+  it("captures with the subtitles that were on screen when the menu opened, and without any when none were", async () => {
+    const { api } = steeredApi(targetAfter("s1", 0));
+    const style = { appearance: defaultSubtitleAppearance(), placement: defaultSubtitlePlacement() };
+    const shown: FigureCaptureSubtitles = { revisionId: "r1", translationRevisionId: "t1", mode: "bilingual", style };
+    let atMs = 5_000;
+    let subtitles: FigureCaptureSubtitles | undefined = shown;
+    const request = () => ({ assetId: "A1", atMs, ...(subtitles === undefined ? {} : { subtitles }) });
+    const clear = frameSources.set({ kind: "video", contentId: "c1", request, capture: vi.fn() });
+    try {
+      const server = show(api);
+      let menu = await openMenu();
+      // Playback moves on and the subtitles are switched off while the menu is open.
+      atMs = 9_000;
+      subtitles = undefined;
+      fireEvent.click(within(menu).getByTestId("figure-insert-capture"));
+      await waitFor(() => expect(posts(server.calls, "/figures/capture")).toHaveLength(1));
+      expect(posts(server.calls, "/figures/capture")[0]?.body).toEqual({ assetId: "A1", atMs: 5_000, widthRatio: 0.7, placement: targetAfter("t5000", 5_000).placement, subtitles: shown });
+      // Opened now, with the subtitles off: the frame goes alone.
+      await waitFor(() => expect(screen.queryByTestId("figure-insert-menu")).toBeNull());
+      menu = await openMenu();
+      subtitles = shown;
+      fireEvent.click(within(menu).getByTestId("figure-insert-capture"));
+      await waitFor(() => expect(posts(server.calls, "/figures/capture")).toHaveLength(2));
+      expect(posts(server.calls, "/figures/capture")[1]?.body).toEqual({ assetId: "A1", atMs: 9_000, widthRatio: 0.7, placement: targetAfter("t9000", 9_000).placement });
     } finally {
       clear();
     }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ASS_HEADER, assDialogue, assName, assText, styledAssDocument, type StyledAssOptions } from "../../../../src/server/domain/export/ass.ts";
+import { ASS_HEADER, assDialogue, assName, assText, stillAssDocument, stillSubtitleAt, styledAssDocument, type StyledAssOptions } from "../../../../src/server/domain/export/ass.ts";
+import { assTime } from "../../../../src/server/domain/export/time-format.ts";
 import { labelSubtitleCues, sliceSubtitleUnits } from "../../../../src/shared/subtitle-geometry.ts";
 import { defaultSubtitleAppearance, defaultSubtitlePlacement, type SubtitleStyle } from "../../../../src/shared/subtitle-style.ts";
 
@@ -651,5 +652,80 @@ describe("styled ASS line breaking", () => {
     const [label, original] = textOf(dialogues(document)[0] as string).split("\\N{\\rDefault}");
     expect(label).toBe(name);
     expect(original?.split("\\N")).toHaveLength(2);
+  });
+});
+
+describe("styled ASS of a still picture", () => {
+  const cues = [
+    { startMs: 0, endMs: 1000, original: "一", translation: "one" },
+    { startMs: 500, endMs: 1500, original: "二", translation: "two" },
+    { startMs: 2000, endMs: 3000, original: "三", translation: "three" },
+  ];
+  const header = (document: string): string => document.slice(0, document.indexOf("Dialogue:"));
+  /** The whole document's events of the slice `[startMs, endMs)`, retimed to start at zero. */
+  const eventsFromZero = (document: string, startMs: number, endMs: number): string[] => {
+    const span = (from: number, to: number): string => `${assTime(from)},${assTime(to)}`;
+    return dialogues(document)
+      .filter((line) => line.includes(`,${span(startMs, endMs)},`))
+      .map((line) => line.replace(span(startMs, endMs), span(0, endMs - startMs)));
+  };
+
+  it("picks the slice on screen at the time, overlaps cut as the player cuts them, and nothing in a gap", () => {
+    expect(stillSubtitleAt(cues, 700, { style: style() })).toEqual({ kind: "plain", slice: { startMs: 500, endMs: 1000, original: "一\n二", translation: "one\ntwo" } });
+    expect(stillSubtitleAt(cues, 1000, { style: style() })).toEqual({ kind: "plain", slice: { startMs: 1000, endMs: 1500, original: "二", translation: "two" } });
+    expect(stillSubtitleAt(cues, 1700, { style: style() })).toBeUndefined();
+    expect(stillSubtitleAt(cues, 3000, { style: style() })).toBeUndefined();
+    // Labels need both the appearance asking for them and the speakers.
+    expect(stillSubtitleAt(cues, 700, { style: style(), speakerLines: { ofCue: ["a", "b", "a"], labels: new Map([["a", "张三"]]) } })?.kind).toBe("plain");
+    expect(stillSubtitleAt(cues, 700, { style: style({ appearance: { speaker: "every" } }) })?.kind).toBe("plain");
+  });
+
+  it("writes only that slice, timed from zero, with the header and events the whole document has for it", () => {
+    const boxes = [{}, { background: { enabled: true, color: "#102030", opacityPct: 50, padding: 12, scope: "both" as const } }];
+    for (const appearance of boxes) {
+      for (const mode of ["original", "translation", "bilingual"] as const) {
+        const options = { ...FILE, mode, style: style({ appearance }) };
+        const whole = styledAssDocument(cues, options);
+        const still = stillSubtitleAt(cues, 700, options);
+        if (still === undefined) throw new Error("no slice");
+        const document = stillAssDocument(still, { mode, style: options.style, playRes: { width: 1440, height: 1080 } });
+        // A 4:3 frame: the canvas follows the picture, as for a subtitled video export of it.
+        expect(document).toContain("PlayResX: 1440\nPlayResY: 1080\n");
+        const same = stillAssDocument(still, { mode, style: options.style, playRes: FILE.playRes });
+        expect(header(same)).toBe(header(whole));
+        expect(dialogues(same)).toEqual(eventsFromZero(whole, 500, 1000));
+        expect(dialogues(same).length).toBe("background" in appearance ? 2 : 1);
+        expect(dialogues(same).every((line) => line.includes(",0:00:00.00,0:00:00.50,"))).toBe(true);
+      }
+    }
+  });
+
+  it("draws speaker labels by the same rule as the whole timeline, on the label path too", () => {
+    const labels = new Map([
+      ["a", "张三"],
+      ["b", "李四"],
+    ]);
+    const spoken = [
+      { startMs: 0, endMs: 1000, original: "第一句" },
+      { startMs: 1000, endMs: 2000, original: "第二句" },
+      { startMs: 2000, endMs: 3000, original: "第三句" },
+    ];
+    const ofCue = ["a", "a", "b"];
+    const options = { ...FILE, mode: "original" as const, style: style({ appearance: { speaker: "change" } }), speakerLines: { ofCue, labels } };
+    const whole = styledAssDocument(spoken, options);
+    const at = (ms: number) => {
+      const still = stillSubtitleAt(spoken, ms, options);
+      if (still?.kind !== "labeled") throw new Error("expected a labelled slice");
+      return stillAssDocument(still, { mode: "original", style: options.style, playRes: FILE.playRes });
+    };
+    // The turn's first sentence is named; the second, same speaker, is not; the next speaker is.
+    expect(dialogues(at(500))).toEqual(eventsFromZero(whole, 0, 1000));
+    expect(dialogues(at(500))[0]).toContain("张三");
+    expect(dialogues(at(1500))).toEqual(eventsFromZero(whole, 1000, 2000));
+    expect(dialogues(at(1500))[0]).not.toContain("张三");
+    expect(dialogues(at(2500))[0]).toContain("李四");
+    expect(styles(at(500)).map((line) => line.split(",")[0])).toContain("Style: Speaker");
+    // A slice without a label lists no label style, as a document without labels would not.
+    expect(styles(at(1500)).map((line) => line.split(",")[0])).toEqual(["Style: Default", "Style: Translation"]);
   });
 });

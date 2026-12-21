@@ -3,6 +3,7 @@ import {
   assColor,
   labelSubtitleCues,
   sliceCues,
+  sliceIndexAt,
   sliceSubtitleUnits,
   speakerLabelFontSize,
   subtitleGlyphText,
@@ -398,12 +399,56 @@ function eventText(
  * them and labels are given, take `labeledAssDocument`; otherwise nothing of them shows.
  */
 export function styledAssDocument(cues: readonly TimedSubtitle[], options: StyledAssOptions): string {
-  const speakerMode = options.style.appearance.speaker;
-  if (speakerMode !== undefined && options.speakerLines !== undefined && !options.textOnly) {
-    return labeledAssDocument(options, labelSubtitleCues(cues, options.speakerLines.ofCue, options.speakerLines.labels, speakerMode));
+  const labeled = labeledSlices(cues, options);
+  if (labeled !== undefined) {
+    return labeledAssDocument(options, labeled);
   }
   const slices = sliceCues(cues);
-  const names = sliceSpeakerNames(cues, slices, options.speakers);
+  return plainAssDocument(options, slices, sliceSpeakerNames(cues, slices, options.speakers));
+}
+
+/** The slices of a document with speaker label lines, or `undefined` when it draws none. */
+function labeledSlices(cues: readonly TimedSubtitle[], options: Pick<StyledAssOptions, "style" | "speakerLines" | "textOnly">): SlicedUnitSubtitle[] | undefined {
+  const speakerMode = options.style.appearance.speaker;
+  if (speakerMode === undefined || options.speakerLines === undefined || options.textOnly) return undefined;
+  return sliceSubtitleUnits(labelSubtitleCues(cues, options.speakerLines.ofCue, options.speakerLines.labels, speakerMode));
+}
+
+/** One slice of a styled document, as drawn without or with speaker label lines. */
+export type StillSubtitle = { kind: "plain"; slice: TimedSubtitle } | { kind: "labeled"; slice: SlicedUnitSubtitle };
+
+/**
+ * The subtitle a still picture taken at `atMs` shows: the one slice on screen then, cut from
+ * the whole timeline by the same rules as `styledAssDocument` (and the player overlay), so
+ * overlaps and speaker labels come out exactly as during playback. `undefined` in a gap.
+ */
+export function stillSubtitleAt(cues: readonly TimedSubtitle[], atMs: number, options: Pick<StyledAssOptions, "style" | "speakerLines">): StillSubtitle | undefined {
+  const labeled = labeledSlices(cues, { ...options, textOnly: false });
+  if (labeled !== undefined) {
+    const slice = labeled[sliceIndexAt(labeled, atMs)];
+    return slice === undefined ? undefined : { kind: "labeled", slice };
+  }
+  const slices = sliceCues(cues);
+  const slice = slices[sliceIndexAt(slices, atMs)];
+  return slice === undefined ? undefined : { kind: "plain", slice };
+}
+
+/**
+ * A styled ASS holding only `still`, timed from zero: a single picture decoded on its own
+ * starts at time zero, so the event must cover it there rather than at its place in the
+ * media. Events, styles and layout are exactly those `styledAssDocument` writes for the slice.
+ */
+export function stillAssDocument(still: StillSubtitle, options: Omit<StyledAssOptions, "textOnly" | "speakers" | "speakerLines">): string {
+  const from = still.slice.startMs;
+  const rebased = { ...still.slice, startMs: 0, endMs: still.slice.endMs - from };
+  const documentOptions: StyledAssOptions = { ...options, textOnly: false };
+  return still.kind === "labeled"
+    ? labeledAssDocument(documentOptions, [rebased as SlicedUnitSubtitle])
+    : plainAssDocument(documentOptions, [rebased as TimedSubtitle], undefined);
+}
+
+/** Events of the plain styled document over `slices`, each with its `Name` from `names`. */
+function plainAssDocument(options: StyledAssOptions, slices: readonly TimedSubtitle[], names: readonly (string | undefined)[] | undefined): string {
   const { appearance } = options.style;
   const position = positionTag(options);
   const box = boxOf(options);
@@ -488,9 +533,8 @@ function rowsText(rows: readonly Row[], styleOf: (row: Row) => string, wrap: (ro
  * label is boxed when the line it heads is and is only a placeholder otherwise. The `Name`
  * field follows the same rule as without labels.
  */
-function labeledAssDocument(options: StyledAssOptions, labeled: ReturnType<typeof labelSubtitleCues>): string {
+function labeledAssDocument(options: StyledAssOptions, slices: readonly SlicedUnitSubtitle[]): string {
   const { appearance } = options.style;
-  const slices = sliceSubtitleUnits(labeled);
   const position = positionTag(options);
   const box = boxOf(options);
   const textStyle = (row: Row): string => (row.kind === "speaker" ? SPEAKER_TEXT_STYLE[row.heads] : TEXT_STYLE[row.kind]);

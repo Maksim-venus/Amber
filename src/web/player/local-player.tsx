@@ -18,6 +18,7 @@ import { SeekBar, type ChapterEntry } from "./seek-bar.tsx";
 import { SubtitleEditor } from "./subtitle-editor.tsx";
 import { SubtitleMenu } from "./subtitle-menu.tsx";
 import { SubtitleOverlay, usePictureRect, type SubtitleTrackModel } from "./subtitle-overlay.tsx";
+import { shownSubtitles } from "./subtitle-request.ts";
 import { useVolumeSetting, VolumeControl } from "./volume-control.tsx";
 
 /** Space between the subtitle editor panel and the picture's edge or the control bar. */
@@ -462,6 +463,7 @@ export function LocalPlayer(props: {
     fullscreen,
     playing,
     sourceId: props.activeSourceId,
+    subtitles: shownSubtitles(subtitles),
     container: root,
     onMenuOpenChange: setExtensionMenuOpen,
   };
