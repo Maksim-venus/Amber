@@ -1,16 +1,16 @@
 import type { TFunction } from "i18next";
 import { CalendarDays } from "lucide-react";
 import { Popover } from "radix-ui";
-import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from "react";
+import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import type { UsageSummaryResponse } from "../../../shared/dto/usage-analytics.ts";
-import type { PriceCurrency } from "../../../shared/model-pricing.ts";
-import { formatCompactCount, formatCount, formatMoney } from "../../format.ts";
+import { USAGE_CURRENCY_ORDER, type Money, type UsageSummaryResponse } from "../../../shared/dto/usage-analytics.ts";
+import { formatCompactCount, formatCount, formatMoneyList } from "../../format.ts";
 import { Button } from "../../ui/button.tsx";
 import { Skeleton } from "../../ui/feedback.tsx";
 import { TextInput } from "../../ui/text-field.tsx";
 import { Tooltip } from "../../ui/tooltip.tsx";
 import { UsageError } from "./usage-error.tsx";
+import { MoneyList } from "./usage-money.tsx";
 import {
   beijingCalendar,
   beijingDayStart,
@@ -64,8 +64,11 @@ export interface HeatmapDayStats {
   requests: number;
   llmTokens: string;
   audioMs: string;
-  cost: string;
+  /** The counted cost in each currency that has some that day, in the page's currency order. */
+  cost: Money[];
 }
+
+const isZero = (raw: string): boolean => /^0*(\.0*)?$/.test(raw);
 
 /** Per-day totals keyed by the day's start, read from the daily buckets of a summary response. */
 export function heatmapDays(response: UsageSummaryResponse): Map<number, HeatmapDayStats> {
@@ -73,14 +76,20 @@ export function heatmapDays(response: UsageSummaryResponse): Map<number, Heatmap
   const totals = (metric: string): Map<number, string> => new Map((response.series.find((block) => block.metric === metric)?.buckets ?? []).map((bucket) => [bucket.start, bucket.total]));
   const llm = totals("llm_tokens");
   const audio = totals("audio");
-  const cost = totals("cost");
+  // Cost has one block per currency; a day lists the currencies it has an amount in, never one converted into another.
+  const costs = USAGE_CURRENCY_ORDER.map((currency) => {
+    const block = response.series.find((item) => item.metric === "cost" && item.currency === currency);
+    return { currency, totals: new Map((block?.buckets ?? []).map((bucket) => [bucket.start, bucket.total])) };
+  });
   for (const [start, requests] of totals("requests")) {
-    days.set(start, { requests: Number(requests), llmTokens: llm.get(start) ?? "0", audioMs: audio.get(start) ?? "0", cost: cost.get(start) ?? "0" });
+    const cost = costs.flatMap(({ currency, totals: byDay }) => {
+      const amount = byDay.get(start) ?? "0";
+      return isZero(amount) ? [] : [{ currency, amount }];
+    });
+    days.set(start, { requests: Number(requests), llmTokens: llm.get(start) ?? "0", audioMs: audio.get(start) ?? "0", cost });
   }
   return days;
 }
-
-const isZero = (raw: string): boolean => /^0*(\.0*)?$/.test(raw);
 
 /** The date of a day as a sentence names it: 「2026 年 11 月 6 日 周五」. */
 export function heatmapDateLabel(start: number, t: TFunction): string {
@@ -93,7 +102,7 @@ export function heatmapDateLabel(start: number, t: TFunction): string {
  * The line a day's tooltip and its accessible name read: the date, then only what is known and
  * not zero. A missing value is left out rather than written as 0.
  */
-export function heatmapDayText(start: number, stats: HeatmapDayStats | undefined, currency: PriceCurrency, t: TFunction): string {
+export function heatmapDayText(start: number, stats: HeatmapDayStats | undefined, t: TFunction): string {
   const parts = [heatmapDateLabel(start, t)];
   if (stats === undefined || stats.requests <= 0) {
     if (stats !== undefined) parts.push(t("usage.heatmap.noCalls"));
@@ -102,7 +111,7 @@ export function heatmapDayText(start: number, stats: HeatmapDayStats | undefined
   parts.push(t("usage.heatmap.calls", { n: formatCount(stats.requests) }));
   if (!isZero(stats.llmTokens)) parts.push(t("usage.heatmap.llm", { value: formatCompactCount(stats.llmTokens) }));
   if (!isZero(stats.audioMs)) parts.push(t("usage.heatmap.audio", { value: formatDurationRange(Number(stats.audioMs), t) }));
-  if (!isZero(stats.cost)) parts.push(t("usage.heatmap.cost", { value: formatMoney({ currency, amount: stats.cost }) }));
+  if (stats.cost.length > 0) parts.push(t("usage.heatmap.cost", { value: formatMoneyList(stats.cost) }));
   return parts.join(t("usage.heatmap.separator"));
 }
 
@@ -111,15 +120,15 @@ export function heatmapDayText(start: number, stats: HeatmapDayStats | undefined
  * labels on the left and values right-aligned, so the numbers are read down a column rather than
  * picked out of a sentence. The accessible name stays the one-line `heatmapDayText`.
  */
-function HeatmapDayCard(props: { start: number; stats: HeatmapDayStats | undefined; level: number; currency: PriceCurrency }) {
+function HeatmapDayCard(props: { start: number; stats: HeatmapDayStats | undefined; level: number }) {
   const { t } = useTranslation();
   const { stats } = props;
-  const rows: Array<[string, string]> = [];
+  const rows: Array<{ label: string; value: ReactNode }> = [];
   if (stats !== undefined && stats.requests > 0) {
-    rows.push([t("usage.heatmap.card.calls"), t("usage.heatmap.card.callsValue", { n: formatCount(stats.requests) })]);
-    if (!isZero(stats.llmTokens)) rows.push([t("usage.heatmap.card.llm"), t("usage.heatmap.card.tokens", { value: formatCompactCount(stats.llmTokens) })]);
-    if (!isZero(stats.audioMs)) rows.push([t("usage.heatmap.card.audio"), formatDurationRange(Number(stats.audioMs), t)]);
-    if (!isZero(stats.cost)) rows.push([t("usage.heatmap.card.cost"), formatMoney({ currency: props.currency, amount: stats.cost })]);
+    rows.push({ label: t("usage.heatmap.card.calls"), value: t("usage.heatmap.card.callsValue", { n: formatCount(stats.requests) }) });
+    if (!isZero(stats.llmTokens)) rows.push({ label: t("usage.heatmap.card.llm"), value: t("usage.heatmap.card.tokens", { value: formatCompactCount(stats.llmTokens) }) });
+    if (!isZero(stats.audioMs)) rows.push({ label: t("usage.heatmap.card.audio"), value: formatDurationRange(Number(stats.audioMs), t) });
+    if (stats.cost.length > 0) rows.push({ label: t("usage.heatmap.card.cost"), value: <MoneyList amounts={stats.cost} /> });
   }
   return (
     <span className="flex w-52 flex-col gap-1.5" data-testid="usage-heatmap-card">
@@ -129,10 +138,10 @@ function HeatmapDayCard(props: { start: number; stats: HeatmapDayStats | undefin
       </span>
       {rows.length > 0 ? (
         <span className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 border-t border-line pt-1.5">
-          {rows.map(([label, value]) => (
-            <Fragment key={label}>
-              <span className="text-muted">{label}</span>
-              <span className="text-right tabular-nums">{value}</span>
+          {rows.map((row) => (
+            <Fragment key={row.label}>
+              <span className="whitespace-nowrap text-muted">{row.label}</span>
+              <span className="text-right tabular-nums">{row.value}</span>
             </Fragment>
           ))}
         </span>
@@ -175,13 +184,12 @@ export function useBeijingToday(): number {
 export interface UsageHeatmapProps {
   window: HeatmapWindow;
   response: UsageSummaryResponse | undefined;
-  /** Nothing to show yet: the first answer has not arrived (or the currency is still being settled). */
+  /** Nothing to show yet: the first answer has not arrived. */
   pending: boolean;
   /** The read failed and nothing is cached. */
   failed: boolean;
   /** The answer shown is the previous one while new filters load: dimmed, and days cannot be opened. */
   stale: boolean;
-  currency: PriceCurrency;
   /** Start of the day the page is drilled into, outlined on the map. */
   selectedDay: number | undefined;
   onRetry: () => void;
@@ -295,7 +303,7 @@ function HeatmapGrid(
   },
 ) {
   const { t } = useTranslation();
-  const { layout, window, currency, stale } = props;
+  const { layout, window, stale } = props;
   const cells = useMemo(() => heatmapCells(window), [window]);
   const months = useMemo(() => heatmapMonthLabels(window), [window]);
   const days = useMemo(() => heatmapDays(props.response), [props.response]);
@@ -406,7 +414,7 @@ function HeatmapGrid(
                   key={cell.index}
                   role="gridcell"
                   tabIndex={cell.index === tabIndexCell ? 0 : -1}
-                  aria-label={heatmapDayText(cell.start, stats, currency, t)}
+                  aria-label={heatmapDayText(cell.start, stats, t)}
                   aria-selected={selected}
                   aria-disabled={stale ? "true" : undefined}
                   className={[
@@ -425,7 +433,7 @@ function HeatmapGrid(
             })}
         </div>
       )),
-    [cells, days, thresholds, selectedIndex, tabIndexCell, currency, t, stale, layout.cell],
+    [cells, days, thresholds, selectedIndex, tabIndexCell, t, stale, layout.cell],
   );
 
   return (
@@ -491,7 +499,6 @@ function HeatmapGrid(
               start={shownCell.start}
               stats={days.get(shownCell.start)}
               level={heatmapLevel(days.get(shownCell.start)?.requests ?? 0, thresholds)}
-              currency={currency}
             />
           }
           testId="usage-heatmap-tooltip"

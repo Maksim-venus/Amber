@@ -179,15 +179,18 @@ afterEach(() => {
 });
 
 describe("the toolbar", () => {
-  it("is credential, model, currency, then the range group at the far right", async () => {
+  it("is credential and model, then the range group at the far right, with no currency menu", async () => {
     mount(SCENARIOS.main());
     const toolbar = await screen.findByTestId("usage-toolbar");
     expect(toolbar.getAttribute("data-layout")).toBe("wide");
     expect(toolbar.className).toContain("justify-between");
     const order = [...toolbar.querySelectorAll("[data-testid]")]
       .map((element) => element.getAttribute("data-testid"))
-      .filter((id) => ["usage-credential", "usage-model", "usage-currency", "usage-range"].includes(id ?? ""));
-    expect(order).toEqual(["usage-credential", "usage-model", "usage-currency", "usage-range"]);
+      .filter((id) => ["usage-credential", "usage-model", "usage-range"].includes(id ?? ""));
+    expect(order).toEqual(["usage-credential", "usage-model", "usage-range"]);
+    // Every amount is shown in its own currency, so there is no display currency to pick.
+    expect(screen.queryByTestId("usage-currency")).toBeNull();
+    expect(within(toolbar).queryByRole("button", { name: "显示币种" })).toBeNull();
     expect(toolbar.lastElementChild?.className).toContain("justify-end");
     expect(toolbar.lastElementChild?.contains(screen.getByTestId("usage-range"))).toBe(true);
     expect(within(screen.getByTestId("usage-range")).getAllByRole("radio").map((radio) => radio.textContent)).toEqual(["24 小时", "48 小时", "7 天", "30 天", "全部"]);
@@ -200,7 +203,7 @@ describe("the toolbar", () => {
     expect(toolbar.getAttribute("data-layout")).toBe("narrow");
     const [first, second] = [...toolbar.children];
     expect(within(first as HTMLElement).getByTestId("usage-credential")).toBeTruthy();
-    expect(within(first as HTMLElement).getByTestId("usage-currency")).toBeTruthy();
+    expect(within(first as HTMLElement).getByTestId("usage-model")).toBeTruthy();
     expect(within(first as HTMLElement).queryByTestId("usage-range")).toBeNull();
     expect(within(second as HTMLElement).getByTestId("usage-range")).toBeTruthy();
     expect((second as HTMLElement).className).toContain("justify-end");
@@ -235,11 +238,11 @@ describe("the toolbar", () => {
     await waitFor(() => expect(search().get("profile")).toBeNull());
   });
 
-  it("marks the chosen menu item with a bar in a slot every item keeps, and outlines the currency trigger like its siblings", async () => {
+  it("marks the chosen menu item with a bar in a slot every item keeps, and outlines the triggers alike", async () => {
     mount(SCENARIOS.main());
     await screen.findByTestId("usage-summary-grid");
-    expect(screen.getByTestId("usage-currency").className).toContain("border-line");
-    expect(screen.getByTestId("usage-currency").className).not.toContain("border-transparent");
+    expect(screen.getByTestId("usage-model").className).toContain("border-line");
+    expect(screen.getByTestId("usage-model").className).not.toContain("border-transparent");
     expect(screen.getByTestId("usage-credential").className).toContain("border-line");
     fireEvent.keyDown(screen.getByTestId("usage-credential"), { key: "Enter" });
     const items = await screen.findAllByRole("menuitemradio");
@@ -261,7 +264,6 @@ describe("the toolbar", () => {
     expect(screen.getByTestId("usage-toolbar").getAttribute("data-layout")).toBe("wide");
     expect(screen.getByTestId("usage-credential").className).toContain("shrink-0");
     expect(screen.getByTestId("usage-model").className).toContain("shrink-0");
-    expect(screen.getByTestId("usage-currency").className).toContain("shrink-0");
     fireEvent.keyDown(screen.getByTestId("usage-model"), { key: "Enter" });
     fireEvent.click(await screen.findByRole("menuitemradio", { name: "fun-asr" }));
     await waitFor(() => expect(search().get("model")).not.toBeNull());
@@ -299,7 +301,7 @@ describe("the summary", () => {
     expect(cell("cost", "main").textContent).toBe("¥45.78");
     expect(cell("calls", "main").textContent).toBe("62 次");
     expect(cell("usage", "main").textContent).toBe("150.9 万 / 28.2 万tokens");
-    expect(cell("cost", "caption").textContent).toBe("已计入 53 / 58 次人民币计价请求");
+    expect(cell("cost", "caption").textContent).toBe("已计入 53 / 58 次计价请求");
     expect(cell("cost", "extra").textContent).toBe("另有 4 次无历史单价");
     expect(cell("calls", "caption").textContent).toBe("成功 59失败 1未知 1");
     expect(cell("calls", "extra").textContent).toBe("已取消 1");
@@ -340,72 +342,181 @@ describe("the summary", () => {
     expect(within(detail).getByRole("link", { name: "设置价格" }).getAttribute("href")).toBe("/settings/models");
     expect(within(detail).getByTestId("usage-unpriced-usage").textContent).toContain("结果未知，无用量");
     expect(within(detail).getByTestId("usage-unpriced-history").textContent).toContain("无历史单价：调用时未设置价格，或是升级前的记录；可设置价格，或在费用详情中按当前单价模拟4 次");
-    expect(within(detail).getByTestId("usage-coverage-llmTokens").textContent).toBe("LLM tokens162.3 万 / 179.1 万");
+    expect(within(detail).getByTestId("usage-coverage-llmTokens").textContent).toBe("LLM tokens162.3 万 / 167.1 万");
     expect(within(detail).queryByTestId("usage-simulated")).toBeNull();
     fireEvent.click(within(detail).getByTestId("usage-simulate"));
     await waitFor(() => expect(search().get("simulate")).toBe("1"));
     const simulated = await within(await screen.findByTestId("usage-cost-detail")).findByTestId("usage-simulated");
-    expect(simulated.textContent).toContain("模拟金额（按当前单价，不是历史估算）¥50.37");
+    expect(simulated.textContent).toContain("模拟金额（按当前单价，不是历史估算）¥4.58");
+    expect(within(simulated).getByTestId("usage-simulated-amount").textContent).toBe("¥4.58");
     // The main estimate stays what was recorded.
     expect(cell("cost", "main").textContent).toBe("¥45.78");
   });
 });
 
-describe("the display currency", () => {
-  it("changes only the money: counts and usage stay, and the other currency offers the switch", async () => {
+/** The dual scenario with one recent dollar call left without a recorded price, so the simulation has some in each currency. */
+function dualUnpriced(): FixtureScenario {
+  const dual = SCENARIOS.dual();
+  const recent = dual.calls.find((call) => call.model.modelId === "gpt-5.6-sol" && call.at > dual.now - 7 * MS_PER_DAY);
+  return { ...dual, calls: dual.calls.map((call) => (call === recent ? { ...call, price: null } : call)) };
+}
+
+/** The amounts of a money list, each as it is drawn: one whole figure, the separator riding with the second. */
+const moneyParts = (element: Element): string[] => [...element.querySelectorAll("[data-currency]")].map((part) => part.textContent ?? "");
+
+describe("costs in two currencies", () => {
+  it("sums each currency apart in the summary, dollars first, and never converts", async () => {
+    mount(SCENARIOS.dual());
+    await screen.findByTestId("usage-summary-grid");
+    expect(cell("cost", "main").textContent).toBe("$2.09 + ¥30.72");
+    expect(moneyParts(cell("cost", "main"))).toEqual(["$2.09", "+ ¥30.72"]);
+    // The separator is quieter than the figures, so the line reads as two amounts rather than a sum.
+    const separator = cell("cost", "main").querySelector('[data-currency="CNY"] > span');
+    expect(separator?.textContent).toBe("+");
+    expect(separator?.className).toContain("text-muted");
+    expect(cell("cost", "caption").textContent).toBe("已计入 53 / 58 次计价请求");
+    // Requests without a known currency are still named on their own.
+    expect(cell("cost", "extra").textContent).toBe("另有 4 次无历史单价");
+  });
+
+  it("writes a single currency alone", async () => {
     mount(SCENARIOS.main());
     await screen.findByTestId("usage-summary-grid");
-    const before = { calls: cell("calls", "main").textContent, usage: cell("usage", "main").textContent };
-    fireEvent.keyDown(screen.getByTestId("usage-currency"), { key: "Enter" });
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: "美元（USD）" }));
-    await waitFor(() => expect(search().get("currency")).toBe("USD"));
-    await waitFor(() => expect(cell("cost", "main").textContent).toBe("—"));
-    expect(cell("calls", "main").textContent).toBe(before.calls);
-    expect(cell("usage", "main").textContent).toBe(before.usage);
-    const switcher = await screen.findByTestId("usage-switch-currency");
-    expect(switcher.textContent).toBe("以人民币计价 · 切换查看");
-    // The records say the same in their own cost cells.
-    const rows = await screen.findAllByTestId("usage-record-row");
-    expect(within(rows[1] as HTMLElement).getByRole("button", { name: "以人民币计价" })).toBeTruthy();
-    fireEvent.click(switcher);
-    await waitFor(() => expect(search().get("currency")).toBe("CNY"));
-    await waitFor(() => expect(cell("cost", "main").textContent).toBe("¥45.78"));
+    expect(cell("cost", "main").textContent).toBe("¥45.78");
+    expect(moneyParts(cell("cost", "main"))).toEqual(["¥45.78"]);
   });
 
-  it("starts with the history's only currency, else yuan, and remembers it", async () => {
-    const main = SCENARIOS.main();
-    const dollars: FixtureScenario = { ...main, calls: main.calls.map((call) => ({ ...call, price: call.price === null ? null : { ...call.price, currency: "USD" } })) };
-    mount(dollars);
+  it("shows a record's amounts side by side, each kept whole, and each call in its own currency", async () => {
+    mount(SCENARIOS.dual());
+    const rows = await screen.findAllByTestId("usage-record-row");
+    const mixed = within(rows[1] as HTMLElement).getByTestId("usage-cost-cell");
+    expect(mixed.textContent).toBe("$0.46 + ¥6.08");
+    for (const part of mixed.querySelectorAll("[data-currency]")) expect(part.className).toContain("whitespace-nowrap");
+    // The narrow column may break the line, but only before the separator: nothing truncates it.
+    expect(mixed.querySelector(".truncate")).toBeNull();
+    expect(within(rows[0] as HTMLElement).getByTestId("usage-cost-cell").textContent).toBe("$0.15");
+    fireEvent.click(within(rows[1] as HTMLElement).getByTestId("usage-record-toggle"));
+    const calls = await screen.findAllByTestId("usage-call-row");
+    const costs = calls.map((call) => within(call).getByTestId("usage-cost-cell").textContent);
+    expect(costs.slice(0, 3)).toEqual(["¥0.55", "$0.09", "$0.08"]);
+    expect(costs.every((cost) => !(cost ?? "").includes("+"))).toBe(true);
+  });
+
+  it("simulates in each currency apart", async () => {
+    mount(dualUnpriced(), "/usage?simulate=1");
+    await screen.findByTestId("usage-summary-grid");
+    fireEvent.click(screen.getByTestId("usage-cost-detail-button"));
+    const amount = await within(await screen.findByTestId("usage-cost-detail")).findByTestId("usage-simulated-amount");
+    expect(amount.textContent).toBe("$0.09 + ¥4.58");
+    expect(moneyParts(amount)).toEqual(["$0.09", "+ ¥4.58"]);
+  });
+
+  it("never asks for a currency: every read carries the filter alone", async () => {
+    localStorage.setItem(USAGE_CURRENCY_STORAGE_KEY, "USD");
+    const { calls } = mount(SCENARIOS.dual(), "/usage?currency=USD");
+    await screen.findAllByTestId("usage-record-row");
+    fireEvent.click(within((await screen.findAllByTestId("usage-record-row"))[1] as HTMLElement).getByTestId("usage-record-toggle"));
+    await screen.findAllByTestId("usage-call-row");
+    const reads = calls.filter((entry) => entry.path.startsWith("/api/usage/"));
+    expect(reads.some((entry) => entry.path.startsWith("/api/usage/calls"))).toBe(true);
+    for (const read of reads) {
+      const query = new URL(read.path, "http://x").searchParams;
+      expect(query.has("displayCurrency")).toBe(false);
+      expect(query.has("currency")).toBe(false);
+    }
+  });
+});
+
+describe("the cost trend's currency", () => {
+  const switchOf = (): HTMLElement => screen.getByTestId("usage-chart-currency");
+
+  it("offers $ and ¥ beside the metric when both currencies have costs, yuan first drawn, the other named in the tooltip", async () => {
+    mount(SCENARIOS.dual());
+    const chart = await screen.findByTestId("usage-chart");
+    const group = screen.getByTestId("usage-metric-group");
+    expect(within(group).getByTestId("usage-metric")).toBeTruthy();
+    expect(group.contains(switchOf())).toBe(true);
+    expect(switchOf().getAttribute("aria-label")).toBe("图表币种");
+    const radios = within(switchOf()).getAllByRole("radio");
+    expect(radios.map((radio) => radio.textContent)).toEqual(["$", "¥"]);
+    expect(radios.map((radio) => radio.getAttribute("aria-label"))).toEqual(["美元", "人民币"]);
+    expect(radios.map((radio) => radio.getAttribute("aria-checked"))).toEqual(["false", "true"]);
+    // The focused chart opens on its last bucket: yuan drawn, the dollars of the same bucket beneath, quieter.
+    fireEvent.focus(chart);
+    const tooltip = await screen.findByTestId("usage-tooltip");
+    expect(tooltip.textContent).toContain("合计¥6.08");
+    const aside = within(tooltip).getByTestId("usage-tooltip-aside");
+    expect(aside.textContent).toBe("+ $0.69");
+    expect(aside.className).toContain("text-muted");
+    expect([...tooltip.querySelectorAll("li")].every((row) => !(row.textContent ?? "").includes("$"))).toBe(true);
+    // The address and the preference stay untouched until the user picks.
+    expect(search().get("currency")).toBeNull();
+    expect(localStorage.getItem(USAGE_CURRENCY_STORAGE_KEY)).toBeNull();
+  });
+
+  it("draws the picked currency, in the chart and the table alike, and remembers it", async () => {
+    mount(SCENARIOS.dual());
+    await screen.findByTestId("usage-chart");
+    fireEvent.click(within(switchOf()).getByRole("radio", { name: "美元" }));
     await waitFor(() => expect(search().get("currency")).toBe("USD"));
     expect(localStorage.getItem(USAGE_CURRENCY_STORAGE_KEY)).toBe("USD");
-    expect(screen.getByTestId("usage-currency").textContent).toContain("$ 美元");
+    expect(within(switchOf()).getByRole("radio", { name: "美元" }).getAttribute("aria-checked")).toBe("true");
+    const totals = [...document.querySelectorAll('[data-testid="usage-bar"]')].map((bar) => bar.getAttribute("data-total"));
+    expect(totals.at(-1)).toBe("0.690909");
+    fireEvent.focus(screen.getByTestId("usage-chart"));
+    const tooltip = await screen.findByTestId("usage-tooltip");
+    expect(tooltip.textContent).toContain("合计$0.69");
+    expect(within(tooltip).getByTestId("usage-tooltip-aside").textContent).toBe("+ ¥6.08");
+    fireEvent.blur(screen.getByTestId("usage-chart"));
+    fireEvent.click(screen.getByRole("button", { name: "以表格查看" }));
+    const cells = (await screen.findAllByTestId("usage-trend-total")).map((total) => total.textContent);
+    expect(cells.at(-1)).toBe("$0.69");
+    expect(cells.every((text) => (text ?? "").startsWith("$"))).toBe(true);
   });
 
-  it("starts with yuan when both currencies are in the history", async () => {
+  it("moves between the two with the arrow keys", async () => {
     mount(SCENARIOS.dual());
-    await waitFor(() => expect(search().get("currency")).toBe("CNY"));
-    expect(screen.getByTestId("usage-currency").textContent).toContain("¥ 人民币");
-    expect(cell("cost", "extra").textContent).toBe("另有 26 次美元计价 · 4 次无历史单价");
+    await screen.findByTestId("usage-chart");
+    const yuan = within(switchOf()).getByRole("radio", { name: "人民币" });
+    expect(yuan.getAttribute("tabindex")).toBe("0");
+    expect(within(switchOf()).getByRole("radio", { name: "美元" }).getAttribute("tabindex")).toBe("-1");
+    fireEvent.keyDown(yuan, { key: "ArrowLeft" });
+    await waitFor(() => expect(search().get("currency")).toBe("USD"));
   });
 
-  it("uses the remembered currency of an earlier visit and writes it into the address", async () => {
+  it("follows the remembered preference without writing it into the address", async () => {
     localStorage.setItem(USAGE_CURRENCY_STORAGE_KEY, "USD");
     mount(SCENARIOS.dual());
-    await waitFor(() => expect(search().get("currency")).toBe("USD"));
-    expect(await screen.findByTestId("usage-currency")).toBeTruthy();
-    expect(screen.getByTestId("usage-currency").textContent).toContain("$ 美元");
+    await screen.findByTestId("usage-chart");
+    expect(within(switchOf()).getByRole("radio", { name: "美元" }).getAttribute("aria-checked")).toBe("true");
+    expect(search().get("currency")).toBeNull();
   });
 
-  it("puts only the display currency in requests, with no footnote in the menu", async () => {
-    const { calls } = mount(SCENARIOS.main());
-    await screen.findByTestId("usage-summary-grid");
-    fireEvent.keyDown(screen.getByTestId("usage-currency"), { key: "Enter" });
-    expect(await screen.findByRole("menuitemradio", { name: "人民币（CNY）" })).toBeTruthy();
-    expect(screen.getByRole("menuitemradio", { name: "美元（USD）" })).toBeTruthy();
-    expect(screen.queryByText("只切换费用显示，不换汇")).toBeNull();
-    for (const call of calls.filter((entry) => entry.path.startsWith("/api/usage/"))) {
-      expect(new URL(call.path, "http://x").searchParams.get("displayCurrency")).not.toBeNull();
-    }
+  it("offers no choice with one currency, drawing it even when the other was picked, and keeps the pick", async () => {
+    localStorage.setItem(USAGE_CURRENCY_STORAGE_KEY, "USD");
+    mount(SCENARIOS.main(), "/usage?currency=USD");
+    const chart = await screen.findByTestId("usage-chart");
+    expect(screen.queryByTestId("usage-chart-currency")).toBeNull();
+    fireEvent.focus(chart);
+    const tooltip = await screen.findByTestId("usage-tooltip");
+    expect(tooltip.textContent).toContain("合计¥");
+    expect(within(tooltip).queryByTestId("usage-tooltip-aside")).toBeNull();
+    expect(search().get("currency")).toBe("USD");
+    expect(localStorage.getItem(USAGE_CURRENCY_STORAGE_KEY)).toBe("USD");
+  });
+
+  it("offers no choice for another metric", async () => {
+    mount(SCENARIOS.dual(), "/usage?metric=requests");
+    await screen.findByTestId("usage-chart");
+    expect(screen.queryByTestId("usage-chart-currency")).toBeNull();
+  });
+
+  it("draws the empty chart as before when no currency has costs", async () => {
+    const main = SCENARIOS.main();
+    mount({ ...main, calls: main.calls.map((call) => ({ ...call, price: null })) });
+    await screen.findByTestId("usage-chart");
+    expect(screen.queryByTestId("usage-chart-currency")).toBeNull();
+    expect(screen.getByText("所选指标在这段时间内没有数据")).toBeTruthy();
   });
 });
 
@@ -436,6 +547,18 @@ describe("the analysis panel", () => {
     expect(screen.getByTestId("usage-model").textContent).toBe("模型：DeepSeek · deepseek-v4-chat");
     await waitFor(() => expect(screen.getAllByTestId("usage-model-row")).toHaveLength(1));
     expect(cell("calls", "main").textContent).toBe("4 次");
+  });
+
+  it("ranks by cost within each currency, dollars first and nothing counted last, sharing only within a currency", async () => {
+    mount(SCENARIOS.dual(), "/usage?view=models");
+    const rows = await screen.findAllByTestId("usage-model-row");
+    const ids = rows.map((row) => /· (\S+)$/.exec(within(row).getAllByRole("button")[0]?.textContent ?? "")?.[1]);
+    expect(ids).toEqual(["gpt-5.6-sol", "claude-sonnet-4-5", "fun-asr", "qwen-audio-3.1-asr-flash-filetrans", "deepseek-v4-chat"]);
+    const shares = rows.map((row) => within(row).getByRole("img").getAttribute("aria-label"));
+    // The only dollar model has all of the dollars; the yuan models split the yuan.
+    expect(shares).toEqual(["占比 100%", "占比 88%", "占比 9%", "占比 3%", "占比 0%"]);
+    expect(within(rows[0] as HTMLElement).getByTestId("usage-money").textContent).toBe("$2.09");
+    expect(within(rows[1] as HTMLElement).getByTestId("usage-money").textContent).toBe("¥27.05");
   });
 
   it("greys out a bucket size the range is too long for, and says why", async () => {
@@ -655,7 +778,7 @@ describe("the basis popover", () => {
     const popover = await screen.findByTestId("usage-basis");
     expect(within(popover).getAllByRole("listitem")).toHaveLength(8);
     expect(popover.textContent).toContain("不是账单，也不是余额");
-    expect(popover.textContent).toContain("币种只影响费用的显示，不换汇");
+    expect(popover.textContent).toContain("不换汇：每次调用按自己的币种计费，合计时美元与人民币分开相加、并列显示");
     expect(popover.textContent).toContain("联网搜索的费用不计入");
     fireEvent.keyDown(popover, { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("usage-basis")).toBeNull());
@@ -1002,21 +1125,20 @@ describe("the heat map", () => {
     }
   });
 
-  it("asks for its year only once the currency is settled", async () => {
+  it("asks for its year alongside the summary, waiting for nothing", async () => {
     const api = mount(SCENARIOS.year());
     await screen.findByTestId("usage-heatmap-grid");
     const summaries = api.calls.filter((call) => call.path.startsWith("/api/usage/summary"));
-    // The first read settles the currency; the map's read follows it, in the settled currency.
-    expect(heatmapCalls(summaries.slice(0, 1))).toHaveLength(0);
+    // Both reads go out together on the first render; no currency has to be settled first.
+    expect(heatmapCalls(summaries.slice(0, 2))).toHaveLength(1);
     const [first] = heatmapCalls(api.calls);
-    expect(first?.get("displayCurrency")).toBe("CNY");
+    expect(first?.has("displayCurrency")).toBe(false);
     expect(first?.get("to")).toBe(String(WINDOW.to));
     expect(first?.has("simulate")).toBe(false);
   });
 
-  it("follows the credential, model and currency, but not the range or the simulation", async () => {
-    localStorage.setItem(USAGE_CURRENCY_STORAGE_KEY, "CNY");
-    const api = mount(SCENARIOS.year(), "/usage?currency=CNY");
+  it("follows the credential and model, but not the range, the simulation or the trend's currency", async () => {
+    const api = mount(SCENARIOS.dual(), "/usage");
     await screen.findByTestId("usage-heatmap-grid");
     expect(heatmapCalls(api.calls)).toHaveLength(1);
     fireEvent.click(within(screen.getByTestId("usage-range")).getByRole("radio", { name: "30 天" }));
@@ -1027,18 +1149,28 @@ describe("the heat map", () => {
     fireEvent.click(await screen.findByTestId("usage-simulate"));
     await waitFor(() => expect(search().get("simulate")).toBe("1"));
     expect(heatmapCalls(api.calls)).toHaveLength(1);
+    fireEvent.click(within(await screen.findByTestId("usage-chart-currency")).getByRole("radio", { name: "美元" }));
+    await waitFor(() => expect(search().get("currency")).toBe("USD"));
+    expect(heatmapCalls(api.calls)).toHaveLength(1);
     fireEvent.keyDown(screen.getByTestId("usage-model"), { key: "Enter" });
     fireEvent.click(await screen.findByRole("menuitemradio", { name: "deepseek-v4-chat" }));
     await waitFor(() => expect(heatmapCalls(api.calls)).toHaveLength(2));
     expect(heatmapCalls(api.calls)[1]?.get("modelKey")).toBe(encodeModelKey(["llm", "deepseek", "deepseek-v4-chat"]));
-    fireEvent.keyDown(screen.getByTestId("usage-currency"), { key: "Enter" });
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /美元/ }));
-    await waitFor(() => expect(heatmapCalls(api.calls).at(-1)?.get("displayCurrency")).toBe("USD"));
+  });
+
+  it("names a day's cost in each currency it has, dollars first", async () => {
+    mount(SCENARIOS.dual());
+    await screen.findByTestId("usage-heatmap-grid");
+    const day = screen.getAllByTestId("usage-heatmap-cell").find((cell) => cell.getAttribute("data-date") === "2026-11-06") as HTMLElement;
+    expect(day.getAttribute("aria-label")).toContain("已计价部分 $0.69 + ¥6.08");
+    fireEvent.pointerOver(day);
+    const card = within((await screen.findAllByTestId("usage-heatmap-tooltip"))[0] as HTMLElement).getByTestId("usage-heatmap-card");
+    expect(card.textContent).toContain("已计价费用$0.69 + ¥6.08");
   });
 
   it("keeps a filter on a model the range no longer lists, for the toolbar and the map alike", async () => {
     const model = encodeModelKey(["llm", "deepseek", "deepseek-v4-chat"]);
-    const api = mount(SCENARIOS.year(), `/usage?currency=CNY&range=24h&model=${model}`);
+    const api = mount(SCENARIOS.year(), `/usage?range=24h&model=${model}`);
     await screen.findByTestId("usage-heatmap-grid");
     // Nothing of that model in the last 24 hours, so the menus do not list it.
     expect(screen.getByTestId("usage-model").textContent).toContain("deepseek-v4-chat");
@@ -1050,7 +1182,7 @@ describe("the heat map", () => {
 
   it("keeps a filter on an older credential version the same way", async () => {
     const profileKey = encodeProfileKey(["llm", "relay"]);
-    const api = mount(SCENARIOS.year(), `/usage?currency=CNY&range=24h&profile=${profileKey}&credential=relay-v1`);
+    const api = mount(SCENARIOS.year(), `/usage?range=24h&profile=${profileKey}&credential=relay-v1`);
     await screen.findByTestId("usage-heatmap-grid");
     const last = heatmapCalls(api.calls).at(-1);
     expect(last?.get("profileKey")).toBe(profileKey);
@@ -1060,7 +1192,7 @@ describe("the heat map", () => {
 
   it("stays when the range holds no calls", async () => {
     const day = beijing(2026, 1, 1);
-    mount(SCENARIOS.year(), `/usage?currency=CNY&range=custom&from=${day}&to=${day + MS_PER_DAY}`);
+    mount(SCENARIOS.year(), `/usage?range=custom&from=${day}&to=${day + MS_PER_DAY}`);
     expect(await screen.findByTestId("usage-empty")).toBeTruthy();
     expect(await screen.findByTestId("usage-heatmap-grid")).toBeTruthy();
     expect(screen.queryByTestId("usage-heatmap-empty")).toBeNull();
@@ -1117,7 +1249,6 @@ describe("the heat map", () => {
   });
 
   it("stays while the summary fails", async () => {
-    localStorage.setItem(USAGE_CURRENCY_STORAGE_KEY, "CNY");
     mountSplit({ summary: () => true, heatmap: () => false });
     expect(await screen.findByTestId("usage-error")).toBeTruthy();
     expect(await screen.findByTestId("usage-heatmap-grid")).toBeTruthy();
@@ -1126,7 +1257,6 @@ describe("the heat map", () => {
   });
 
   it("gives way to one page error when both fail, whose retry asks for both", async () => {
-    localStorage.setItem(USAGE_CURRENCY_STORAGE_KEY, "CNY");
     let failing = true;
     const api = mountSplit({ summary: () => failing, heatmap: () => failing });
     const error = await screen.findByTestId("usage-error");
@@ -1139,11 +1269,5 @@ describe("the heat map", () => {
     expect(await screen.findByTestId("usage-heatmap-grid")).toBeTruthy();
     expect(otherSummaryCalls(api.calls).length).toBeGreaterThan(summaries);
     expect(heatmapCalls(api.calls).length).toBeGreaterThan(maps);
-  });
-
-  it("shows only the page error when the summary fails before the currency is known", async () => {
-    mountSplit({ summary: () => true, heatmap: () => false });
-    expect(await screen.findByTestId("usage-error")).toBeTruthy();
-    expect(screen.queryByTestId("usage-heatmap")).toBeNull();
   });
 });

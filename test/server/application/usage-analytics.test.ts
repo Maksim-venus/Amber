@@ -3,7 +3,6 @@ import { SqliteUsageAnalyticsRepository } from "../../../src/server/adapters/sql
 import { UsageAnalyticsService } from "../../../src/server/application/usage-analytics.ts";
 import { decodeGroup, encodeGroup } from "../../../src/server/application/usage-activities.ts";
 import { isAmberError } from "../../../src/server/domain/errors.ts";
-import type { PriceCurrency } from "../../../src/shared/model-pricing.ts";
 import { USAGE_CHART_SERIES_MAX } from "../../../src/shared/defaults.ts";
 import {
   encodeModelKey,
@@ -48,7 +47,7 @@ function setup() {
   const { db } = usageDb();
   const service = new UsageAnalyticsService({ repository: new SqliteUsageAnalyticsRepository(db), now: () => NOW });
   const summary = (query: Partial<UsageSummaryQuery> = {}, user = OWNER) =>
-    service.summary(principalOf(user), { range: "30d", displayCurrency: "CNY", ...query } as UsageSummaryQuery);
+    service.summary(principalOf(user), { range: "30d", ...query } as UsageSummaryQuery);
   return { db, service, summary };
 }
 
@@ -64,40 +63,96 @@ function failure(run: () => unknown) {
   throw new Error("expected an AppError");
 }
 
-describe("display currency", () => {
-  it("never filters counts or usage, marks the other currency and keeps unknown-currency calls out of the denominators", () => {
+describe("currencies", () => {
+  it("sums each currency on its own, dollars first, and never converts", () => {
     const { db, summary } = setup();
     insertLlmUsage(db, { id: "cny", sentAt: NOW - HOUR, input: 1_000_000, output: 0, snapshot: TOKENS });
+    insertLlmUsage(db, { id: "cny-2", sentAt: NOW - HOUR, input: 500_000, output: 0, snapshot: TOKENS });
     insertLlmUsage(db, { id: "usd", sentAt: NOW - HOUR, input: 3_000_000, output: 0, snapshot: { ...TOKENS, currency: "USD" } });
     insertLlmUsage(db, { id: "old", sentAt: NOW - HOUR, input: 5_000_000, output: 0 });
 
-    const inCny = summary({ displayCurrency: "CNY" });
-    const inUsd = summary({ displayCurrency: "USD" });
-
-    expect(inCny.summary.requests).toBe(3);
-    expect(inUsd.summary.requests).toBe(3);
-    expect(inCny.summary.usage).toEqual(inUsd.summary.usage);
-    expect(inCny.summary.cost).toEqual({ amount: { currency: "CNY", amount: "2" }, counted: 1, inCurrency: 1, otherCurrency: 1, unknownCurrency: 1, topReason: null });
-    expect(inUsd.summary.cost).toEqual({ amount: { currency: "USD", amount: "6" }, counted: 1, inCurrency: 1, otherCurrency: 1, unknownCurrency: 1, topReason: null });
-    // Only the request priced in the display currency is in the coverage denominator.
-    expect(inCny.costDetail.coverage.llmTokens).toEqual({ counted: "1000000", total: "1000000" });
-    expect(inUsd.costDetail.coverage.llmTokens).toEqual({ counted: "3000000", total: "3000000" });
-    expect(inCny.currencies).toEqual(["CNY", "USD"]);
+    const response = summary();
+    expect(response.summary.requests).toBe(4);
+    expect(response.summary.cost).toEqual({
+      amounts: [
+        { currency: "USD", amount: "6" },
+        { currency: "CNY", amount: "3" },
+      ],
+      counted: 3,
+      withCurrency: 3,
+      unknownCurrency: 1,
+      topReason: null,
+    });
+    // Every request with a snapshot is in the coverage denominator, whatever its currency.
+    expect(response.costDetail.coverage.llmTokens).toEqual({ counted: "4500000", total: "4500000" });
+    expect(response).not.toHaveProperty("displayCurrency");
+    expect(response).not.toHaveProperty("currencies");
   });
 
-  it("lists the currencies of the whole history, unfiltered", () => {
+  it("lists only the currencies that counted something", () => {
     const { db, summary } = setup();
-    insertLlmUsage(db, { id: "ancient", sentAt: NOW - 400 * DAY, input: 1, output: 1, snapshot: { ...TOKENS, currency: "USD" } });
-    insertLlmUsage(db, { id: "recent", sentAt: NOW - HOUR, input: 1, output: 1, snapshot: TOKENS });
-    expect(summary({ range: "24h", modality: "asr" }).currencies).toEqual(["CNY", "USD"]);
+    insertLlmUsage(db, { id: "cny", sentAt: NOW - HOUR, input: 1_000_000, output: 0, snapshot: TOKENS });
+    insertLlmUsage(db, { id: "usd-left-out", sentAt: NOW - HOUR, input: 0, output: 10, snapshot: { ...TOKENS, currency: "USD" } });
+    expect(summary().summary.cost).toEqual({
+      amounts: [{ currency: "CNY", amount: "2" }],
+      counted: 1,
+      withCurrency: 2,
+      unknownCurrency: 0,
+      topReason: "input_missing",
+    });
+  });
+
+  it("lists a currency whose counted requests cost nothing", () => {
+    const { db, summary } = setup();
+    insertLlmUsage(db, { id: "zero", sentAt: NOW - HOUR, input: 0, output: 0, snapshot: { ...TOKENS, currency: "USD" } });
+    expect(summary().summary.cost.amounts).toEqual([{ currency: "USD", amount: "0" }]);
+  });
+
+  it("takes the commonest left-out reason across both currencies, ties going to the earlier reason", () => {
+    const { db, summary } = setup();
+    const usd = { ...TOKENS, currency: "USD" };
+    // Two input_missing in yuan against one usage_missing in yuan and two in dollars.
+    insertLlmUsage(db, { id: "a", sentAt: NOW - HOUR, input: 0, output: 5, snapshot: TOKENS });
+    insertLlmUsage(db, { id: "b", sentAt: NOW - HOUR, input: 0, output: 6, snapshot: TOKENS });
+    insertLlmUsage(db, { id: "c", sentAt: NOW - HOUR, snapshot: TOKENS });
+    insertLlmUsage(db, { id: "d", sentAt: NOW - HOUR, snapshot: usd });
+    insertLlmUsage(db, { id: "e", sentAt: NOW - HOUR, snapshot: usd });
+    expect(summary().summary.cost).toMatchObject({ amounts: [], counted: 0, withCurrency: 5, topReason: "usage_missing" });
+    insertLlmUsage(db, { id: "f", sentAt: NOW - HOUR - 1, input: 0, output: 7, snapshot: usd });
+    // Three each: input_missing comes first in the reason list.
+    expect(summary().summary.cost.topReason).toBe("input_missing");
+    expect(USAGE_UNPRICED_REASONS.indexOf("input_missing")).toBeLessThan(USAGE_UNPRICED_REASONS.indexOf("usage_missing"));
   });
 
   it("reports calls with no snapshot as unknown currency and explains an empty cell with it", () => {
     const { db, summary } = setup();
     insertLlmUsage(db, { id: "a", sentAt: NOW - HOUR, input: 10, output: 1 });
     const { summary: totals, costDetail } = summary();
-    expect(totals.cost).toMatchObject({ amount: null, counted: 0, inCurrency: 0, unknownCurrency: 1, topReason: "no_snapshot" });
+    expect(totals.cost).toEqual({ amounts: [], counted: 0, withCurrency: 0, unknownCurrency: 1, topReason: "no_snapshot" });
     expect(costDetail.unpriced).toEqual([expect.objectContaining({ reason: "no_snapshot", requests: 1 })]);
+  });
+
+  it("counts a snapshot whose currency cannot be read with the priced requests, not as unknown currency", () => {
+    const { db, summary } = setup();
+    insertLlmUsage(db, { id: "a", sentAt: NOW - HOUR, input: 10, output: 1, snapshot: "[1,2]" });
+    expect(summary().summary.cost).toEqual({ amounts: [], counted: 0, withCurrency: 1, unknownCurrency: 0, topReason: "conflicting_units" });
+  });
+
+  it("always has two cost series, dollars then yuan, each in its own currency", () => {
+    const { db, summary } = setup();
+    insertLlmUsage(db, { id: "cny", sentAt: NOW - HOUR, input: 1_000_000, output: 0, snapshot: TOKENS });
+    const cost = summary().series.filter((entry) => entry.metric === "cost");
+    expect(cost.map((entry) => entry.currency)).toEqual(["USD", "CNY"]);
+    const [usd, cny] = cost;
+    expect(usd?.series).toEqual([]);
+    expect(usd?.buckets.every((bucket) => bucket.total === "0" && bucket.values.length === 0)).toBe(true);
+    expect(cny?.buckets.reduce((sum, bucket) => sum + Number(bucket.total), 0)).toBe(2);
+
+    insertLlmUsage(db, { id: "usd", sentAt: NOW - HOUR, input: 3_000_000, output: 0, snapshot: { ...TOKENS, currency: "USD" } });
+    const both = summary().series.filter((entry) => entry.metric === "cost");
+    const totalOf = (index: number) => both[index]?.buckets.reduce((sum, bucket) => sum + Number(bucket.total), 0);
+    expect([totalOf(0), totalOf(1)]).toEqual([6, 2]);
+    expect(summary().series.filter((entry) => entry.metric !== "cost").every((entry) => entry.currency === null)).toBe(true);
   });
 });
 
@@ -339,7 +394,7 @@ describe("results and quality markers", () => {
     insertLlmUsage(db, { id: "a", sentAt: NOW - HOUR, outcome: "outcome_unknown", snapshot: CNY("per_request", "0.25") });
     insertAsrUsage(db, { id: "b", sentAt: NOW - HOUR, outcome: "failed", snapshot: CNY("per_request", "0.5") });
     const { cost } = summary().summary;
-    expect(cost).toMatchObject({ amount: { currency: "CNY", amount: "0.75" }, counted: 2, inCurrency: 2 });
+    expect(cost).toMatchObject({ amounts: [{ currency: "CNY", amount: "0.75" }], counted: 2, withCurrency: 2 });
   });
 });
 
@@ -374,7 +429,7 @@ describe("options and names", () => {
 });
 
 describe("simulation", () => {
-  it("is null unless asked for, and prices only calls without a snapshot at their model's current price", () => {
+  it("is null unless asked for, and prices only calls without a snapshot at their model's current price, per currency", () => {
     const { db, summary } = setup();
     insertLlmProfile(db, "p-1", { models: [{ modelId: "model-a", pricing: TOKENS }, { modelId: "usd-model", pricing: { ...TOKENS, currency: "USD" } }, { modelId: "free" }] });
     insertAsrProfile(db, "ap-1", { models: [{ modelId: "scribe_v2", pricing: CNY("audio_per_second", "0.001") }] });
@@ -389,10 +444,18 @@ describe("simulation", () => {
 
     expect(summary().costDetail.simulated).toBeNull();
     const result = summary({ simulate: "1" });
-    // 1 000 000 input tokens at 2 per million, plus ten seconds at 0.001.
-    expect(result.costDetail.simulated).toEqual({ cost: { currency: "CNY", amount: "2.01" }, requests: 2, unavailable: 5 });
+    // In yuan: 1 000 000 input tokens at 2 per million, plus ten seconds at 0.001. In dollars:
+    // one input and one output token at 2 and 8 per million, kept apart from the yuan.
+    expect(result.costDetail.simulated).toEqual({
+      amounts: [
+        { currency: "USD", amount: "0.00001" },
+        { currency: "CNY", amount: "2.01" },
+      ],
+      requests: 3,
+      unavailable: 4,
+    });
     // The simulation is separate from the cost the snapshots give.
-    expect(result.summary.cost.amount).toEqual({ currency: "CNY", amount: "1" });
+    expect(result.summary.cost.amounts).toEqual([{ currency: "CNY", amount: "1" }]);
     expect(result.summary.cost.counted).toBe(1);
   });
 });
@@ -406,7 +469,7 @@ describe("activities", () => {
     insertChatMessage(db, "msg-1", "c-2");
     const owner = principalOf(OWNER);
     const list = (query: Record<string, unknown> = {}) =>
-      service.activities(owner, { range: "30d", displayCurrency: "CNY", page: 1, pageSize: 50, ...query } as never);
+      service.activities(owner, { range: "30d", page: 1, pageSize: 50, ...query } as never);
     return { db, service, list };
   }
 
@@ -465,7 +528,7 @@ describe("activities", () => {
     expect(item.credentialVersions.sort()).toEqual([USAGE_LEGACY_CREDENTIAL, "v1", "v2"].sort());
     expect(item.usage.llm).toMatchObject({ input: "1000010" });
     expect(item.usage.asr).toMatchObject({ audioMs: "60000" });
-    expect(item.cost).toMatchObject({ amount: { currency: "CNY", amount: "2" }, counted: 1, inCurrency: 1, unknownCurrency: 2 });
+    expect(item.cost).toMatchObject({ amounts: [{ currency: "CNY", amount: "2" }], counted: 1, withCurrency: 1, unknownCurrency: 2 });
   });
 
   it("links a chat answer to its content and gives tests and deleted rows no title or link", () => {
@@ -514,7 +577,7 @@ describe("activities", () => {
     expect(filtered.total).toBe(1);
     expect(filtered.items[0]?.requests).toBe(1);
     expect(list().total).toBe(1);
-    expect(service.activities(principalOf(OTHER_OWNER), { range: "30d", displayCurrency: "CNY", page: 1, pageSize: 10 } as never).total).toBe(1);
+    expect(service.activities(principalOf(OTHER_OWNER), { range: "30d", page: 1, pageSize: 10 } as never).total).toBe(1);
   });
 });
 
@@ -524,12 +587,12 @@ describe("calls of an activity", () => {
     insertContent(db, "c-1");
     insertTask(db, "t-1", "c-1");
     const owner = principalOf(OWNER);
-    const base = { range: "30d", displayCurrency: "CNY" } as const;
+    const base = { range: "30d" } as const;
     const group = (query: Record<string, unknown> = {}) => (service.activities(owner, { ...base, page: 1, pageSize: 50, ...query } as never).items[0] as { group: string }).group;
     return { db, service, owner, base, group };
   }
 
-  it("returns every call of the group chronologically, each with its own cost, result and usage", () => {
+  it("returns every call of the group chronologically, each with its own cost in its own currency, result and usage", () => {
     const { db, service, owner, base, group } = seed();
     const at = NOW - DAY;
     insertLlmUsage(db, { id: "late", taskId: "t-1", contentId: "c-1", sentAt: at + 2000, input: 1_000_000, output: 0, snapshot: TOKENS, credentialVersion: "v1", credentialSetAt: 77 });
@@ -542,7 +605,7 @@ describe("calls of an activity", () => {
     expect(items.map((item) => item.id)).toEqual(["early", "usd", "old", "late", "asr"]);
     const byId = Object.fromEntries(items.map((item) => [item.id, item]));
     expect(byId["early"]).toMatchObject({ result: "outcome_unknown", cost: { status: "not_counted", reason: "unknown_without_usage", currency: "CNY", amount: null } });
-    expect(byId["usd"]?.cost).toEqual({ status: "other_currency", amount: null, currency: "USD", reason: null });
+    expect(byId["usd"]?.cost).toEqual({ status: "counted", amount: { currency: "USD", amount: "0.000018" }, currency: "USD", reason: null });
     expect(byId["old"]).toMatchObject({ inputMissing: true, cost: { status: "not_counted", reason: "no_snapshot", currency: null } });
     expect(byId["late"]).toMatchObject({
       modality: "llm",
@@ -661,11 +724,12 @@ describe("consistency between the views", () => {
     const result: UsageSummaryResponse = summary(filter);
     const fromSeries = result.series.find((entry) => entry.metric === "requests")!.buckets.reduce((sum, bucket) => sum + Number(bucket.total), 0);
     const fromModels = result.models.reduce((sum, model) => sum + model.requests, 0);
-    const activities = service.activities(principalOf(OWNER), { range: "30d", displayCurrency: "CNY", page: 1, pageSize: 50, ...filter } as never);
+    const activities = service.activities(principalOf(OWNER), { range: "30d", page: 1, pageSize: 50, ...filter } as never);
     const fromActivities = activities.items.reduce((sum, item) => sum + item.requests, 0);
     expect(new Set([result.summary.requests, fromSeries, fromModels, fromActivities])).toEqual(new Set([4]));
-    const activityCost = activities.items.reduce((sum, item) => sum + Number(item.cost.amount?.amount ?? 0), 0);
-    expect(activityCost).toBeCloseTo(Number(result.summary.cost.amount?.amount), 10);
+    const yuanOf = (cell: { amounts: Array<{ currency: string; amount: string }> }) => Number(cell.amounts.find((money) => money.currency === "CNY")?.amount ?? 0);
+    const activityCost = activities.items.reduce((sum, item) => sum + yuanOf(item.cost), 0);
+    expect(activityCost).toBeCloseTo(yuanOf(result.summary.cost), 10);
   });
 });
 
@@ -690,25 +754,30 @@ function setupGenerated(seed: number) {
   return { calls, service };
 }
 
-function summaryOf(service: UsageAnalyticsService, currency: PriceCurrency) {
-  return service.summary(principalOf(OWNER), { range: "30d", displayCurrency: currency });
+function summaryOf(service: UsageAnalyticsService) {
+  return service.summary(principalOf(OWNER), { range: "30d" });
+}
+
+/** The cost cell the reference expects, in the wire shape. */
+function cellOf(expected: ReturnType<typeof referenceCell>) {
+  return {
+    amounts: expected.amounts,
+    counted: expected.counted,
+    withCurrency: expected.withCurrency,
+    unknownCurrency: expected.unknownCurrency,
+    topReason: expected.topReason,
+  };
 }
 
 describe.each([1, 2, 3])("estimate against the per-call reference (seed %i)", (seed) => {
   const { calls, service } = setupGenerated(seed);
 
-  it.each(["CNY", "USD"] as const)("matches the summary cost cell and coverage in %s", (currency) => {
-    const expected = referenceCell(calls, currency);
-    const { summary, costDetail } = summaryOf(service, currency);
+  it("matches the summary cost cell, per currency, and the coverage", () => {
+    const expected = referenceCell(calls);
+    const { summary, costDetail } = summaryOf(service);
 
-    expect(summary.cost).toEqual({
-      amount: expected.amount === null ? null : { currency, amount: expected.amount },
-      counted: expected.counted,
-      inCurrency: expected.inCurrency,
-      otherCurrency: expected.otherCurrency,
-      unknownCurrency: expected.unknownCurrency,
-      topReason: expected.topReason,
-    });
+    expect(expected.amounts.map((money) => money.currency)).toEqual(["USD", "CNY"]);
+    expect(summary.cost).toEqual(cellOf(expected));
     expect(Object.fromEntries(costDetail.unpriced.map((entry) => [entry.reason, entry.requests]))).toEqual(Object.fromEntries(expected.leftOut));
     expect(costDetail.unpriced.map((entry) => entry.reason)).toEqual(USAGE_UNPRICED_REASONS.filter((reason) => expected.leftOut.has(reason)));
     const text = ([counted, total]: [bigint, bigint]) => ({ counted: counted.toString(), total: total.toString() });
@@ -719,28 +788,20 @@ describe.each([1, 2, 3])("estimate against the per-call reference (seed %i)", (s
     });
   });
 
-  it.each(["CNY", "USD"] as const)("matches the cost cell of every model in %s", (currency) => {
-    const { models } = summaryOf(service, currency);
+  it("matches the cost cell of every model", () => {
+    const { models } = summaryOf(service);
     const keys = new Set(calls.map(modelKeyOfCall));
     expect(models).toHaveLength(keys.size);
     for (const model of models) {
       const identity = JSON.stringify([model.modality, decode(model.modelKey)[1], model.modelId]);
       const own = calls.filter((call) => modelKeyOfCall(call) === identity);
-      const expected = referenceCell(own, currency);
       expect(model.requests).toBe(own.length);
-      expect(model.cost, model.modelKey).toEqual({
-        amount: expected.amount === null ? null : { currency, amount: expected.amount },
-        counted: expected.counted,
-        inCurrency: expected.inCurrency,
-        otherCurrency: expected.otherCurrency,
-        unknownCurrency: expected.unknownCurrency,
-        topReason: expected.topReason,
-      });
+      expect(model.cost, model.modelKey).toEqual(cellOf(referenceCell(own)));
     }
   });
 
   it("keeps quantity sums exact beyond 2^53", () => {
-    const { summary } = summaryOf(service, "CNY");
+    const { summary } = summaryOf(service);
     const total = (pick: (call: ReferenceCall) => bigint | number | null | undefined): string =>
       calls.reduce((sum, call) => sum + BigInt(pick(call) ?? 0), 0n).toString();
     const llm = calls.filter((call) => call.modality === "llm");
@@ -758,7 +819,7 @@ describe("the generated calls", () => {
   it("reach every unpriced reason, so the comparison above covers each of them", () => {
     const seen = new Set<string>();
     for (const seed of [1, 2, 3]) {
-      for (const reason of referenceCell(generateCalls(seed, CALL_COUNT, NOW - 29 * DAY, NOW), "CNY").leftOut.keys()) {
+      for (const reason of referenceCell(generateCalls(seed, CALL_COUNT, NOW - 29 * DAY, NOW)).leftOut.keys()) {
         seen.add(reason);
       }
     }

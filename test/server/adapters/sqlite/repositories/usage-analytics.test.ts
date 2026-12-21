@@ -286,17 +286,6 @@ describe("lookups", () => {
     expect(repository.earliest({ owner: OTHER_OWNER })).toBeNull();
   });
 
-  it("list the distinct currencies the owner has ever priced in", () => {
-    const { db, repository } = setup();
-    const item = { unit: "per_request", amount: "1" };
-    insertLlmUsage(db, { id: "a", sentAt: 1, snapshot: { currency: "USD", items: [item] } });
-    insertLlmUsage(db, { id: "b", sentAt: 1, snapshot: { currency: "USD", items: [item] } });
-    insertAsrUsage(db, { id: "c", sentAt: 1, snapshot: { currency: "CNY", items: [item] } });
-    insertLlmUsage(db, { id: "d", userId: OTHER_OWNER, sentAt: 1, snapshot: { currency: "EUR", items: [item] } });
-    insertLlmUsage(db, { id: "e", sentAt: 1 });
-    expect(repository.currencies(OWNER).sort()).toEqual(["CNY", "USD"]);
-  });
-
   it("report the profiles that exist and their current prices, the owner's only", () => {
     const { db, repository } = setup();
     const price = { currency: "CNY", items: [{ unit: "per_request", amount: "1" }] };

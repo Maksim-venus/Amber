@@ -1,7 +1,8 @@
 import { useId, useRef, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
-import type { UsageGranularity, UsageMetric } from "../../../shared/dto/usage-analytics.ts";
+import type { Money, UsageGranularity, UsageMetric } from "../../../shared/dto/usage-analytics.ts";
 import type { PriceCurrency } from "../../../shared/model-pricing.ts";
+import { formatMoney, MONEY_LIST_SEPARATOR } from "../../format.ts";
 import { useElementSize } from "./use-element-size.ts";
 import { axisFor, bucketGroupLabel, bucketRangeLabel, bucketTickLabel, tickLabelWidth } from "./usage-chart-scale.ts";
 import { formatMetricValue } from "./usage-metric.ts";
@@ -26,6 +27,8 @@ export interface ChartBucket {
   raw: string[];
   total: number;
   totalRaw: string;
+  /** A cost bucket's amount in the currency not charted, when it has one; never converted or stacked. */
+  aside?: Money | undefined;
 }
 
 const MARGIN = { top: 8, right: 8, bottom: 38 } as const;
@@ -250,6 +253,12 @@ export function UsageChart(props: {
             <span className="text-muted">{t("usage.chart.total")}</span>
             <span className="font-semibold tabular-nums">{formatMetricValue(metric, activeBucket.totalRaw, currency)}</span>
           </p>
+          {activeBucket.aside === undefined ? null : (
+            // Written the way the page lists two currencies, so the two lines read `$0.50 + ¥0.11`.
+            <p className="mt-0.5 text-right whitespace-nowrap text-muted tabular-nums" data-testid="usage-tooltip-aside">
+              {`${MONEY_LIST_SEPARATOR} ${formatMoney(activeBucket.aside)}`}
+            </p>
+          )}
         </div>
       )}
     </div>

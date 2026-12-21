@@ -1,7 +1,7 @@
 import type { TFunction } from "i18next";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { decodeModelKey, type UsageGranularity, type UsageMetric, type UsageSummaryResponse } from "../../../shared/dto/usage-analytics.ts";
+import { decodeModelKey, USAGE_CURRENCY_ORDER, type UsageGranularity, type UsageMetric, type UsageSummaryResponse } from "../../../shared/dto/usage-analytics.ts";
 import type { PriceCurrency } from "../../../shared/model-pricing.ts";
 import { UsageChart, type ChartBucket, type ChartSeries } from "./usage-chart.tsx";
 import { bucketRangeLabel, finerGranularity } from "./usage-chart-scale.ts";
@@ -36,21 +36,49 @@ export function chartSeriesOf(block: SeriesBlock, response: UsageSummaryResponse
   });
 }
 
-export function chartBucketsOf(block: SeriesBlock): ChartBucket[] {
-  return block.buckets.map((bucket) => ({
-    start: bucket.start,
-    end: bucket.end,
-    values: bucket.values.map(Number),
-    raw: bucket.values,
-    total: Number(bucket.total),
-    totalRaw: bucket.total,
-  }));
+const isZero = (raw: string): boolean => /^0*(\.0*)?$/.test(raw);
+
+/** The currencies whose cost trend has any amount in the range, in the page's currency order. */
+export function costCurrenciesWithData(response: UsageSummaryResponse): PriceCurrency[] {
+  return USAGE_CURRENCY_ORDER.filter((currency) =>
+    response.series.some((block) => block.metric === "cost" && block.currency === currency && block.buckets.some((bucket) => !isZero(bucket.total))),
+  );
 }
 
-/** The trend view: legend, then the stacked chart or, on request, the same numbers as a table. */
+/** The block a metric is charted from; cost has one per currency and is charted in `currency`. */
+export function seriesBlockOf(response: UsageSummaryResponse, metric: UsageMetric, currency: PriceCurrency): SeriesBlock | undefined {
+  return response.series.find((block) => block.metric === metric && (metric !== "cost" || block.currency === currency));
+}
+
+/**
+ * The buckets of a block. `aside` is the other currency's cost block: a cost bucket then also
+ * carries that currency's amount, which the tooltip names beneath the charted total.
+ */
+export function chartBucketsOf(block: SeriesBlock, aside?: SeriesBlock): ChartBucket[] {
+  const asideTotals = new Map((aside?.buckets ?? []).map((bucket) => [bucket.start, bucket.total]));
+  return block.buckets.map((bucket) => {
+    const asideTotal = asideTotals.get(bucket.start);
+    return {
+      start: bucket.start,
+      end: bucket.end,
+      values: bucket.values.map(Number),
+      raw: bucket.values,
+      total: Number(bucket.total),
+      totalRaw: bucket.total,
+      aside: aside === undefined || aside.currency === null || asideTotal === undefined || isZero(asideTotal) ? undefined : { currency: aside.currency, amount: asideTotal },
+    };
+  });
+}
+
+/**
+ * The trend view: legend, then the stacked chart or, on request, the same numbers as a table.
+ * One axis cannot carry two currencies, so cost is drawn in `currency` alone; the other one's
+ * amount of a bucket is named in its tooltip.
+ */
 export function UsageTrend(props: {
   response: UsageSummaryResponse;
   metric: UsageMetric;
+  /** The currency cost is drawn in, already settled against the currencies that have data. */
   currency: PriceCurrency;
   table: boolean;
   onDrill: (drill: UsageDrill) => void;
@@ -61,11 +89,12 @@ export function UsageTrend(props: {
   const [highlight, setHighlight] = useState<string | undefined>(undefined);
   const [active, setActive] = useState<number | undefined>(undefined);
   const { response, metric, currency } = props;
-  const block = response.series.find((item) => item.metric === metric);
+  const block = seriesBlockOf(response, metric, currency);
   if (block === undefined) return null;
+  const aside = metric === "cost" ? response.series.find((item) => item.metric === "cost" && item.currency !== null && item.currency !== currency) : undefined;
 
   const series = chartSeriesOf(block, response, t);
-  const buckets = chartBucketsOf(block);
+  const buckets = chartBucketsOf(block, aside);
   const { granularity } = response;
   const finer = finerGranularity(granularity);
   const empty = buckets.every((bucket) => bucket.total === 0);

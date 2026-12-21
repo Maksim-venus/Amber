@@ -11,7 +11,7 @@ export const usage = {
     assumptions:
       "只有两条估算假设：上游没有报告缓存明细时，输入全部按普通输入计；转录没有报告计费时长且结果成功时，按本地处理时长计。其余缺失的单价和用量一律不补、不猜，该请求整体不计入。",
     inputMissing: "输入为 0 而输出大于 0 的请求视为「上游未返回输入量」，不计入输入合计，也不估算费用。",
-    currency: "币种只影响费用的显示，不换汇：另一种币种计价的请求在这里不计入，切换币种可以查看。",
+    currency: "不换汇：每次调用按自己的币种计费，合计时美元与人民币分开相加、并列显示（如 $0.50 + ¥0.11）。趋势图一根纵轴只能画一种币种，两种都有费用时可以在指标旁切换。",
     search: "联网搜索的费用不计入。",
   },
   names: {
@@ -65,8 +65,6 @@ export const usage = {
     modelLabel: "模型：{{value}}",
     credentialMenu: "按凭据筛选",
     modelMenu: "按模型筛选",
-    currencyMenu: "显示币种",
-    currencyOption: "{{name}}（{{code}}）",
     clear: "清除筛选",
     rangeLabel: "时间范围",
     group: {
@@ -94,12 +92,10 @@ export const usage = {
     usage: "用量",
     detail: "费用详情",
     callsMain: "{{n}} 次",
-    coverage: "已计入 {{counted}} / {{total}} 次{{currency}}计价请求",
+    coverage: "已计入 {{counted}} / {{total}} 次计价请求",
     coverageBar: "计入覆盖",
-    switchCurrency: "以{{currency}}计价 · 切换查看",
     currencyUnknown: "无历史单价",
     costExtra: "另有 {{parts}}",
-    otherCurrencyRequests: "{{n}} 次{{currency}}计价",
     unknownRequests: "{{n}} 次无历史单价",
     resultsBar: "按结果分段的请求",
     result: {
@@ -142,7 +138,7 @@ export const usage = {
   detail: {
     note: "不是账单，也不是余额；使用中转站请填写中转站的实际单价。",
     unpricedTitle: "未计入的请求",
-    allCounted: "所选币种的请求都已计入。",
+    allCounted: "计价请求都已计入。",
     group: {
       price: "缺价格",
       usage: "缺用量",
@@ -188,8 +184,6 @@ export const usage = {
   },
   cost: {
     partial: "已计入 {{counted}} / {{total}}",
-    pricedIn: "以{{currency}}计价",
-    switchHint: "以{{currency}}计价 · 切换查看",
   },
   result: {
     succeeded: "成功",
@@ -203,6 +197,7 @@ export const usage = {
     trend: "趋势",
     models: "按模型",
     metricLabel: "指标",
+    currencyLabel: "图表币种",
     granularityLabel: "时间粒度",
     granularityDisabled: "范围过长，点柱子可以放大查看",
     granularity: {

@@ -251,6 +251,26 @@ export function dualCurrencyScenario(): FixtureScenario {
   return { ...base, id: "dual", calls, cacheObserved: [dollars] };
 }
 
+/** Every price in dollars: the same history as the main scenario, with no yuan anywhere. */
+export function usdOnlyScenario(): FixtureScenario {
+  const base = mainScenario();
+  const inDollars = (price: FixturePrice | null): FixturePrice | null => (price === null ? null : { ...price, currency: "USD" });
+  const models = new Map<FixtureModel, FixtureModel>();
+  const dollarModel = (target: FixtureModel): FixtureModel => {
+    const known = models.get(target) ?? { ...target, currentPrice: inDollars(target.currentPrice) };
+    models.set(target, known);
+    return known;
+  };
+  const calls = base.calls.map((call) => ({ ...call, model: dollarModel(call.model), price: inDollars(call.price) }));
+  return { ...base, id: "usd-only", calls, cacheObserved: base.cacheObserved.map(dollarModel) };
+}
+
+/** No call has a price snapshot, so no currency is known; the current prices still allow a simulation. */
+export function unknownCurrencyScenario(): FixtureScenario {
+  const base = mainScenario();
+  return { ...base, id: "unknown-currency", calls: base.calls.map((call) => ({ ...call, price: null })) };
+}
+
 /** Many requests the estimate leaves out, for every reason group. */
 export function partialScenario(): FixtureScenario {
   const base = mainScenario();
@@ -384,6 +404,8 @@ export function errorScenario(): FixtureScenario {
 export const SCENARIOS = {
   main: mainScenario,
   dual: dualCurrencyScenario,
+  "usd-only": usdOnlyScenario,
+  "unknown-currency": unknownCurrencyScenario,
   partial: partialScenario,
   "long-names": longNamesScenario,
   "other-dominant": otherDominantScenario,

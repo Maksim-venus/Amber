@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { LIST_PAGE_SIZE_DEFAULT } from "../../../src/shared/defaults.ts";
 import {
+  USAGE_CURRENCY_ORDER,
   USAGE_UNPRICED_REASONS,
   USAGE_UNPRICED_REASON_GROUP,
   countStringSchema,
@@ -10,7 +11,9 @@ import {
   encodeProfileKey,
   moneySchema,
   usageActivitiesQuerySchema,
+  usageCallSchema,
   usageCallsQuerySchema,
+  usageCostCellSchema,
   usageFilterQuerySchema,
   usageSummaryQuerySchema,
   usageSummaryResponseSchema,
@@ -134,32 +137,30 @@ describe("usage filter", () => {
 });
 
 describe("analysis queries", () => {
-  it("requires a display currency on every one that shows money, and applies the filter rules", () => {
-    expect(usageSummaryQuerySchema.safeParse({ range: "7d" }).success).toBe(false);
-    expect(usageSummaryQuerySchema.parse({ range: "7d", displayCurrency: "USD", granularity: "day", simulate: "1" })).toEqual({
-      range: "7d",
-      displayCurrency: "USD",
-      granularity: "day",
-      simulate: "1",
-    });
-    expect(usageSummaryQuerySchema.safeParse({ range: "7d", displayCurrency: "CNY", simulate: "2" }).success).toBe(false);
-    expect(usageSummaryQuerySchema.safeParse({ range: "7d", displayCurrency: "CNY", granularity: "year" }).success).toBe(false);
-    expect(usageSummaryQuerySchema.safeParse({ range: "custom", displayCurrency: "CNY" }).success).toBe(false);
-    expect(usageCallsQuerySchema.safeParse({ range: "7d", displayCurrency: "CNY" }).success).toBe(false);
-    expect(usageCallsQuerySchema.safeParse({ range: "7d", displayCurrency: "CNY", group: "" }).success).toBe(false);
-    expect(usageCallsQuerySchema.safeParse({ range: "7d", displayCurrency: "CNY", group: "g" }).success).toBe(true);
+  it("applies the filter rules and refuses a display currency as an unknown field", () => {
+    expect(usageSummaryQuerySchema.safeParse({}).success).toBe(false);
+    expect(usageSummaryQuerySchema.parse({ range: "7d", granularity: "day", simulate: "1" })).toEqual({ range: "7d", granularity: "day", simulate: "1" });
+    expect(usageSummaryQuerySchema.safeParse({ range: "7d", simulate: "2" }).success).toBe(false);
+    expect(usageSummaryQuerySchema.safeParse({ range: "7d", granularity: "year" }).success).toBe(false);
+    expect(usageSummaryQuerySchema.safeParse({ range: "custom" }).success).toBe(false);
+    expect(usageCallsQuerySchema.safeParse({ range: "7d" }).success).toBe(false);
+    expect(usageCallsQuerySchema.safeParse({ range: "7d", group: "" }).success).toBe(false);
+    expect(usageCallsQuerySchema.safeParse({ range: "7d", group: "g" }).success).toBe(true);
+    expect(usageSummaryQuerySchema.safeParse({ range: "7d", displayCurrency: "CNY" }).success).toBe(false);
+    expect(usageActivitiesQuerySchema.safeParse({ range: "7d", displayCurrency: "USD" }).success).toBe(false);
+    expect(usageCallsQuerySchema.safeParse({ range: "7d", group: "g", displayCurrency: "CNY" }).success).toBe(false);
   });
 
   it("pages the activity list from 1 with a default size, accepting only the sizes the pager offers", () => {
-    expect(usageActivitiesQuerySchema.parse({ range: "30d", displayCurrency: "CNY" })).toMatchObject({ page: 1, pageSize: LIST_PAGE_SIZE_DEFAULT });
+    expect(usageActivitiesQuerySchema.parse({ range: "30d" })).toMatchObject({ page: 1, pageSize: LIST_PAGE_SIZE_DEFAULT });
     for (const size of ["10", "15", "20", "50"]) {
-      expect(usageActivitiesQuerySchema.parse({ range: "30d", displayCurrency: "CNY", pageSize: size }).pageSize).toBe(Number(size));
+      expect(usageActivitiesQuerySchema.parse({ range: "30d", pageSize: size }).pageSize).toBe(Number(size));
     }
     for (const size of ["0", "5", "100", "12.5", "abc"]) {
-      expect(usageActivitiesQuerySchema.safeParse({ range: "30d", displayCurrency: "CNY", pageSize: size }).success, size).toBe(false);
+      expect(usageActivitiesQuerySchema.safeParse({ range: "30d", pageSize: size }).success, size).toBe(false);
     }
-    expect(usageActivitiesQuerySchema.parse({ range: "30d", displayCurrency: "CNY", page: "3" }).page).toBe(3);
-    expect(usageActivitiesQuerySchema.safeParse({ range: "30d", displayCurrency: "CNY", page: "0" }).success).toBe(false);
+    expect(usageActivitiesQuerySchema.parse({ range: "30d", page: "3" }).page).toBe(3);
+    expect(usageActivitiesQuerySchema.safeParse({ range: "30d", page: "0" }).success).toBe(false);
   });
 });
 
@@ -173,14 +174,12 @@ describe("unpriced reasons", () => {
 });
 
 describe("summary response", () => {
-  const cost = { amount: null, counted: 0, inCurrency: 0, otherCurrency: 0, unknownCurrency: 0, topReason: null };
+  const cost = { amounts: [], counted: 0, withCurrency: 0, unknownCurrency: 0, topReason: null };
   const results = { succeeded: 0, failed: 0, outcome_unknown: 0, cancelled: 0 };
   const empty = {
     range: { preset: "all", from: null, to: 1_790_000_000_000 },
     granularity: "month",
     allowedGranularities: ["month"],
-    displayCurrency: "CNY",
-    currencies: [],
     summary: { requests: 0, results, cost, usage: { llm: null, asr: null }, cacheHit: null, inputMissingRequests: 0, acceptedRequests: 0 },
     costDetail: {
       unpriced: [],
@@ -192,9 +191,46 @@ describe("summary response", () => {
     options: { profiles: [], models: [] },
   };
 
-  it("accepts an empty history and refuses unknown fields", () => {
+  it("accepts an empty history and refuses unknown fields, the removed currency fields included", () => {
     expect(usageSummaryResponseSchema.safeParse(empty).success).toBe(true);
     expect(usageSummaryResponseSchema.safeParse({ ...empty, surprise: 1 }).success).toBe(false);
+    expect(usageSummaryResponseSchema.safeParse({ ...empty, displayCurrency: "CNY" }).success).toBe(false);
+    expect(usageSummaryResponseSchema.safeParse({ ...empty, currencies: [] }).success).toBe(false);
     expect(usageSummaryResponseSchema.safeParse({ ...empty, summary: { ...empty.summary, usage: { llm: null } } }).success).toBe(false);
+  });
+});
+
+describe("money in several currencies", () => {
+  it("lists dollars before yuan", () => {
+    expect([...USAGE_CURRENCY_ORDER]).toEqual(["USD", "CNY"]);
+  });
+
+  it("gives a cost cell a list of amounts and no single display-currency amount", () => {
+    const both = { amounts: [{ currency: "USD", amount: "1" }, { currency: "CNY", amount: "2" }], counted: 2, withCurrency: 3, unknownCurrency: 1, topReason: "missing_price" };
+    expect(usageCostCellSchema.safeParse(both).success).toBe(true);
+    expect(usageCostCellSchema.safeParse({ ...both, amounts: [] }).success).toBe(true);
+    expect(usageCostCellSchema.safeParse({ ...both, amount: null }).success).toBe(false);
+    expect(usageCostCellSchema.safeParse({ ...both, inCurrency: 1 }).success).toBe(false);
+  });
+
+  it("counts a call only as counted or not, no longer as in another currency", () => {
+    const call = {
+      id: "c",
+      modality: "llm",
+      occurredAt: 1,
+      feature: "summary",
+      modelKey: "k",
+      profileName: null,
+      modelId: "m",
+      credentialVersion: null,
+      credentialSetAt: null,
+      result: "succeeded",
+      accepted: false,
+      inputMissing: false,
+      usage: { llm: null, asr: null },
+      cost: { status: "counted", amount: { currency: "USD", amount: "1" }, currency: "USD", reason: null },
+    };
+    expect(usageCallSchema.safeParse(call).success).toBe(true);
+    expect(usageCallSchema.safeParse({ ...call, cost: { status: "other_currency", amount: null, currency: "USD", reason: null } }).success).toBe(false);
   });
 });

@@ -1,6 +1,5 @@
 import { useTranslation } from "react-i18next";
-import type { UsageSummaryResponse } from "../../../shared/dto/usage-analytics.ts";
-import type { PriceCurrency } from "../../../shared/model-pricing.ts";
+import { USAGE_CURRENCY_ORDER, type UsageSummaryResponse } from "../../../shared/dto/usage-analytics.ts";
 import { formatCount } from "../../format.ts";
 import { CostCell, UsageBreakdownTooltip, UsageCell, useBreakdownOpen, VersionTag } from "./usage-cells.tsx";
 import { UsageModelMark } from "./usage-marks.tsx";
@@ -12,11 +11,30 @@ type Model = UsageSummaryResponse["models"][number];
 export const MODEL_SORTS = ["cost", "requests", "usage"] as const;
 export type ModelSort = (typeof MODEL_SORTS)[number];
 
-/** A model's weight under a sort; usage is compared within one modality because tokens and audio never add up. */
+/**
+ * The group a model is ranked and shared within. Usage compares within one modality, because
+ * tokens and audio never add up; cost within one currency, because amounts are never converted,
+ * so the groups follow the page's currency order and the models with nothing counted come last.
+ * A model with amounts in both currencies goes with its first.
+ */
+function groupOf(model: Model, sort: ModelSort): number {
+  switch (sort) {
+    case "cost": {
+      const first = model.cost.amounts[0];
+      return first === undefined ? USAGE_CURRENCY_ORDER.length : USAGE_CURRENCY_ORDER.indexOf(first.currency);
+    }
+    case "requests":
+      return 0;
+    case "usage":
+      return model.modality === "llm" ? 0 : 1;
+  }
+}
+
+/** A model's weight within its group. */
 function weight(model: Model, sort: ModelSort): number {
   switch (sort) {
     case "cost":
-      return Number(model.cost.amount?.amount ?? 0);
+      return Number(model.cost.amounts[0]?.amount ?? 0);
     case "requests":
       return model.requests;
     case "usage":
@@ -24,15 +42,13 @@ function weight(model: Model, sort: ModelSort): number {
   }
 }
 
-/** Models in the order a sort asks for, and each one's share of the total it is compared within. */
+/** Models in the order a sort asks for, and each one's share of the total of its group. */
 export function rankModels(models: readonly Model[], sort: ModelSort): Array<{ model: Model; share: number }> {
-  const comparedWith = (model: Model): Model[] => (sort === "usage" ? models.filter((other) => other.modality === model.modality) : [...models]);
-  const ranked = [...models].sort((a, b) => {
-    if (sort === "usage" && a.modality !== b.modality) return a.modality === "llm" ? -1 : 1;
-    return weight(b, sort) - weight(a, sort);
-  });
+  const totals = new Map<number, number>();
+  for (const model of models) totals.set(groupOf(model, sort), (totals.get(groupOf(model, sort)) ?? 0) + weight(model, sort));
+  const ranked = [...models].sort((a, b) => groupOf(a, sort) - groupOf(b, sort) || weight(b, sort) - weight(a, sort));
   return ranked.map((model) => {
-    const total = comparedWith(model).reduce((sum, other) => sum + weight(other, sort), 0);
+    const total = totals.get(groupOf(model, sort)) ?? 0;
     return { model, share: total <= 0 ? 0 : weight(model, sort) / total };
   });
 }
@@ -41,10 +57,8 @@ export function rankModels(models: readonly Model[], sort: ModelSort): Array<{ m
 export function UsageModelsView(props: {
   models: readonly Model[];
   sort: ModelSort;
-  currency: PriceCurrency;
   selectedModelKey: string | undefined;
   onSelect: (modelKey: string) => void;
-  onCurrency: (currency: PriceCurrency) => void;
   versionLabels: CredentialVersionLabels;
 }) {
   const { t } = useTranslation();
@@ -75,9 +89,7 @@ export function UsageModelsView(props: {
               model={model}
               share={share}
               selected={model.modelKey === props.selectedModelKey}
-              currency={props.currency}
               onSelect={props.onSelect}
-              onCurrency={props.onCurrency}
               versionLabels={props.versionLabels}
             />
           ))}
@@ -95,9 +107,7 @@ function ModelRow(props: {
   model: Model;
   share: number;
   selected: boolean;
-  currency: PriceCurrency;
   onSelect: (modelKey: string) => void;
-  onCurrency: (currency: PriceCurrency) => void;
   versionLabels: CredentialVersionLabels;
 }) {
   const { t } = useTranslation();
@@ -154,7 +164,7 @@ function ModelRow(props: {
         </UsageBreakdownTooltip>
       </td>
       <td className="px-3 text-right">
-        <CostCell view={costView(model.cost, props.currency)} currency={props.currency} onCurrency={props.onCurrency} />
+        <CostCell view={costView(model.cost)} />
       </td>
       <td className="px-4">
         <div className="h-1.5 w-full overflow-hidden rounded-full bg-sunken" role="img" aria-label={t("usage.models.shareLabel", { percent: Math.round(share * 100) })}>

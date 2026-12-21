@@ -1,5 +1,4 @@
 import { USAGE_RESULTS, type UsageGranularity, type UsageModality, type UsageResult } from "../../../../shared/dto/usage-analytics.ts";
-import { PRICE_CURRENCIES } from "../../../../shared/model-pricing.ts";
 import {
   activityKeyText,
   activityPartsOf,
@@ -164,11 +163,6 @@ export class SqliteUsageAnalyticsRepository implements UsageAnalyticsRepository 
     return row === undefined ? null : intOrNull(row, "first_at");
   }
 
-  /** One existence probe per currency: it stops at the first snapshot that names it. */
-  currencies(owner: string): string[] {
-    return PRICE_CURRENCIES.filter((currency) => this.hasSnapshotIn(owner, currency));
-  }
-
   profileNames(owner: string): UsageProfileName[] {
     const rows = this.all(
       `SELECT 'llm' AS modality, id, name FROM provider_profile WHERE user_id = @owner
@@ -256,14 +250,6 @@ export class SqliteUsageAnalyticsRepository implements UsageAnalyticsRepository 
   private activityCount(scope: UsageScope): number {
     const query = activityCountSql(scope);
     return int(this.all(query.sql, query.params)[0] as Row, "total");
-  }
-
-  private hasSnapshotIn(owner: string, currency: string): boolean {
-    const probe = (table: string): string =>
-      `EXISTS (SELECT 1 FROM ${table} WHERE user_id = @owner AND price_snapshot_json IS NOT NULL
-         AND json_extract(price_snapshot_json, '$.currency') = @currency)`;
-    const row = this.all(`SELECT ${probe("token_usage")} OR ${probe("asr_usage")} AS found`, { owner, currency })[0];
-    return row !== undefined && int(row, "found") === 1;
   }
 
   private recordedName(owner: string, modality: UsageModality, profileId: string): string | null {

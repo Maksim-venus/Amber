@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { encodeModelKey, encodeProfileKey } from "../../../../src/shared/dto/usage-analytics.ts";
 import {
   activitiesQueryOf,
-  defaultUsageCurrency,
+  callsQueryOf,
+  chartCurrency,
   hasUsageFilter,
   parseUsageState,
   patchUsageSearch,
@@ -96,20 +97,21 @@ describe("changing the state", () => {
 });
 
 describe("queries built from the state", () => {
-  it("send the filter and the display currency, and never the view or the metric", () => {
-    expect(summaryQueryOf(FULL, "USD")).toEqual({
+  it("send the filter, and never the view, the metric or the chart's currency", () => {
+    expect(summaryQueryOf(FULL)).toEqual({
       range: "custom",
       from: FULL.from,
       to: FULL.to,
       profileKey: PROFILE,
       credentialVersion: "relay-v2",
       modelKey: MODEL,
-      displayCurrency: "USD",
       granularity: "hour",
       simulate: "1",
     });
-    expect(activitiesQueryOf(FULL, "USD", { page: 2, pageSize: 20 })).not.toHaveProperty("granularity");
-    expect(summaryQueryOf({ range: "7d", view: "trend", metric: "cost", simulate: false }, "CNY")).toEqual({ range: "7d", displayCurrency: "CNY" });
+    expect(activitiesQueryOf(FULL, { page: 2, pageSize: 20 })).not.toHaveProperty("granularity");
+    expect(activitiesQueryOf(FULL, { page: 2, pageSize: 20 })).not.toHaveProperty("currency");
+    expect(callsQueryOf(FULL, "g-1")).not.toHaveProperty("currency");
+    expect(summaryQueryOf({ range: "7d", view: "trend", metric: "cost", simulate: false })).toEqual({ range: "7d" });
   });
 
   it("know when a menu filter is set; the range and the currency are not filters", () => {
@@ -118,11 +120,17 @@ describe("queries built from the state", () => {
   });
 });
 
-describe("the default display currency", () => {
-  it("is the only currency of the history, else yuan", () => {
-    expect(defaultUsageCurrency(["USD"])).toBe("USD");
-    expect(defaultUsageCurrency(["CNY"])).toBe("CNY");
-    expect(defaultUsageCurrency(["CNY", "USD"])).toBe("CNY");
-    expect(defaultUsageCurrency([])).toBe("CNY");
+describe("the cost trend's currency", () => {
+  it("is the preferred one when it has data, else the one that has", () => {
+    expect(chartCurrency("USD", ["USD", "CNY"])).toBe("USD");
+    expect(chartCurrency("CNY", ["USD", "CNY"])).toBe("CNY");
+    expect(chartCurrency("CNY", ["USD"])).toBe("USD");
+    expect(chartCurrency(undefined, ["USD"])).toBe("USD");
+  });
+
+  it("is yuan when nothing is preferred and both have data, and keeps the preference over an empty chart", () => {
+    expect(chartCurrency(undefined, ["USD", "CNY"])).toBe("CNY");
+    expect(chartCurrency("USD", [])).toBe("USD");
+    expect(chartCurrency(undefined, [])).toBe("CNY");
   });
 });

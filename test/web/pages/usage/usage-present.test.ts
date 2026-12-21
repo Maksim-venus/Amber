@@ -4,7 +4,10 @@ import { USAGE_LEGACY_CREDENTIAL, type UsageModalityUsage } from "../../../../sr
 import {
   breakdownDescription,
   buildCredentialVersionLabels,
+  callCostView,
   callDetailText,
+  costNote,
+  costView,
   credentialVersionHint,
   credentialVersionLabelOf,
   rowVersionLabels,
@@ -190,5 +193,38 @@ describe("callDetailText", () => {
   it("is empty when there is nothing beyond input and output, and for a transcription", () => {
     expect(callDetailText(call({}), real)).toBe("");
     expect(callDetailText({ inputMissing: false, usage: { llm: null, asr: asr("100", "2") } }, real)).toBe("");
+  });
+});
+
+describe("costView", () => {
+  const cell = { amounts: [], counted: 0, withCurrency: 0, unknownCurrency: 0, topReason: null };
+
+  it("keeps every currency's amount, in the order sent, and the share counted among the priced requests", () => {
+    const amounts = [
+      { currency: "USD" as const, amount: "0.5" },
+      { currency: "CNY" as const, amount: "0.11" },
+    ];
+    expect(costView({ ...cell, amounts, counted: 3, withCurrency: 4, unknownCurrency: 2 })).toEqual({ kind: "amount", amounts, partial: { counted: 3, total: 4 } });
+    expect(costView({ ...cell, amounts, counted: 4, withCurrency: 4, unknownCurrency: 2 })).toEqual({ kind: "amount", amounts, partial: undefined });
+  });
+
+  it("is a dash with the commonest reason when nothing was counted", () => {
+    expect(costView({ ...cell, withCurrency: 2, topReason: "missing_price" })).toEqual({ kind: "none", reason: "missing_price" });
+    expect(costView({ ...cell, unknownCurrency: 1, topReason: "no_snapshot" })).toEqual({ kind: "none", reason: "no_snapshot" });
+    expect(costView(cell)).toEqual({ kind: "none", reason: undefined });
+  });
+
+  it("reads a single call in its own currency", () => {
+    const amount = { currency: "USD" as const, amount: "0.02" };
+    expect(callCostView({ status: "counted", amount, currency: "USD", reason: null })).toEqual({ kind: "amount", amounts: [amount], partial: undefined });
+    expect(callCostView({ status: "not_counted", amount: null, currency: "CNY", reason: "missing_price" })).toEqual({ kind: "none", reason: "missing_price" });
+  });
+
+  it("notes the share counted or the reason, and nothing else", () => {
+    const real = i18next.t.bind(i18next);
+    expect(costNote({ kind: "amount", amounts: [], partial: { counted: 1, total: 3 } }, real)).toBe("已计入 1 / 3");
+    expect(costNote({ kind: "amount", amounts: [], partial: undefined }, real)).toBeUndefined();
+    expect(costNote({ kind: "none", reason: "no_snapshot" }, real)).toBe("无历史单价");
+    expect(costNote({ kind: "none", reason: undefined }, real)).toBeUndefined();
   });
 });

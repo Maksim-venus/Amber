@@ -1,5 +1,5 @@
 import { USAGE_CHART_SERIES_MAX } from "../../shared/defaults.ts";
-import { USAGE_COLOR_KEYS, USAGE_METRICS, type UsageColorKey, type UsageMetric } from "../../shared/dto/usage-analytics.ts";
+import { USAGE_COLOR_KEYS, USAGE_CURRENCY_ORDER, USAGE_METRICS, type UsageColorKey, type UsageMetric } from "../../shared/dto/usage-analytics.ts";
 import type { PriceCurrency } from "../../shared/model-pricing.ts";
 import type { TimeBucket } from "./usage-time.ts";
 import { metricOf, type PricedInput } from "./usage-totals.ts";
@@ -52,6 +52,8 @@ export interface SeriesBucket {
 
 export interface MetricSeries {
   metric: UsageMetric;
+  /** The currency of a cost series; `null` for every other metric. */
+  currency: PriceCurrency | null;
   series: Array<{ key: string; modelKey: string | null; colorKey: UsageColorKey }>;
   buckets: SeriesBucket[];
 }
@@ -70,9 +72,9 @@ function sumBy(values: ModelValues, modelKey: string): bigint {
   return values.reduce((total, bucket) => total + (bucket.get(modelKey) ?? 0n), 0n);
 }
 
-/** Formats a metric value: money amounts for cost, plain counts otherwise. */
-function formatValue(metric: UsageMetric, currency: PriceCurrency, value: bigint): string {
-  return metric === "cost" ? toMoney(currency, value).amount : value.toString();
+/** Formats a metric value: money amounts for a cost series, plain counts otherwise. */
+function formatValue(currency: PriceCurrency | null, value: bigint): string {
+  return currency === null ? value.toString() : toMoney(currency, value).amount;
 }
 
 function compareDescending(a: { total: bigint; modelKey: string }, b: { total: bigint; modelKey: string }): number {
@@ -92,7 +94,7 @@ function seriesOf(
   buckets: readonly TimeBucket[],
   values: ModelValues,
   colors: ReadonlyMap<string, UsageColorKey>,
-  currency: PriceCurrency,
+  currency: PriceCurrency | null,
 ): MetricSeries {
   const contributors = new Set(values.flatMap((bucket) => [...bucket.entries()].filter(([, value]) => value > 0n).map(([modelKey]) => modelKey)));
   const ranked = [...contributors]
@@ -112,33 +114,45 @@ function seriesOf(
   const mergedKeys = new Set(merged.map((entry) => entry.modelKey));
   return {
     metric,
+    currency,
     series,
     buckets: buckets.map((bucket, index) => {
       const own = values[index] as Map<string, bigint>;
       const mergedValue = [...mergedKeys].reduce((total, modelKey) => total + (own.get(modelKey) ?? 0n), 0n);
       const cells = [...named.map((entry) => own.get(entry.modelKey) ?? 0n), ...(merged.length > 0 ? [mergedValue] : [])];
       const total = cells.reduce((sum, cell) => sum + cell, 0n);
-      return { start: bucket.start, end: bucket.end, values: cells.map((cell) => formatValue(metric, currency, cell)), total: formatValue(metric, currency, total) };
+      return { start: bucket.start, end: bucket.end, values: cells.map((cell) => formatValue(currency, cell)), total: formatValue(currency, total) };
     }),
   };
 }
 
-/** One series set per metric, from groups that were assigned to buckets. */
-export function buildSeries(
+function metricSeries(
+  metric: UsageMetric,
+  currency: PriceCurrency | null,
   buckets: readonly TimeBucket[],
   groups: readonly BucketedGroup[],
   colors: ReadonlyMap<string, UsageColorKey>,
-  currency: PriceCurrency,
-): MetricSeries[] {
-  return USAGE_METRICS.map((metric) => {
-    const values: ModelValues = buckets.map(() => new Map<string, bigint>());
-    for (const { group, pricing, modelKey, bucketIndex } of groups) {
-      const bucket = values[bucketIndex];
-      const value = metricOf(metric, group, pricing, currency);
-      if (bucket !== undefined && value > 0n) {
-        bucket.set(modelKey, (bucket.get(modelKey) ?? 0n) + value);
-      }
+): MetricSeries {
+  const values: ModelValues = buckets.map(() => new Map<string, bigint>());
+  for (const { group, pricing, modelKey, bucketIndex } of groups) {
+    const bucket = values[bucketIndex];
+    const value = metricOf(metric, group, pricing, currency);
+    if (bucket !== undefined && value > 0n) {
+      bucket.set(modelKey, (bucket.get(modelKey) ?? 0n) + value);
     }
-    return seriesOf(metric, buckets, values, colors, currency);
-  });
+  }
+  return seriesOf(metric, buckets, values, colors, currency);
+}
+
+/**
+ * One series set per metric, from groups that were assigned to buckets. Cost gets one set per
+ * currency, always every currency, because amounts in different currencies cannot share an axis
+ * and a fixed shape spares the client from guessing which currencies exist.
+ */
+export function buildSeries(buckets: readonly TimeBucket[], groups: readonly BucketedGroup[], colors: ReadonlyMap<string, UsageColorKey>): MetricSeries[] {
+  return USAGE_METRICS.flatMap((metric) =>
+    metric === "cost"
+      ? USAGE_CURRENCY_ORDER.map((currency) => metricSeries(metric, currency, buckets, groups, colors))
+      : [metricSeries(metric, null, buckets, groups, colors)],
+  );
 }

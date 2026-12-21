@@ -85,24 +85,29 @@ function serverFor(scenario: FixtureScenario): UsageAnalyticsService {
 const reasons = (response: ReturnType<typeof summaryResponse>) =>
   response.costDetail.unpriced.map((item) => ({ reason: item.reason, requests: item.requests })).sort((a, b) => a.reason.localeCompare(b.reason));
 
-describe("the fixture engine against the server", () => {
-  for (const id of ["main", "partial", "dual"] as const) {
-    for (const range of ["all", "30d", "7d"] as const) {
-      for (const displayCurrency of ["CNY", "USD"] as const) {
-        it(`${id} · ${range} · ${displayCurrency}: summary, usage and unpriced reasons agree`, () => {
-          const scenario = SCENARIOS[id]();
-          const query: UsageSummaryQuery = { range, displayCurrency };
-          const fixture = summaryResponse(scenario, query);
-          const server = serverFor(scenario).summary(principalOf(OWNER), query);
+/** Each cost series' currency with its total over all buckets, as text so equal sums compare exactly. */
+const costTotals = (response: ReturnType<typeof summaryResponse>) =>
+  response.series
+    .filter((entry) => entry.metric === "cost")
+    .map((entry) => ({ currency: entry.currency, total: entry.buckets.reduce((sum, bucket) => sum + Number(bucket.total), 0).toFixed(6) }));
 
-          expect(server.summary.requests).toBe(fixture.summary.requests);
-          expect(server.summary.results).toEqual(fixture.summary.results);
-          expect(server.summary.usage).toEqual(fixture.summary.usage);
-          expect(server.summary.cost).toEqual(fixture.summary.cost);
-          expect(reasons(server)).toEqual(reasons(fixture));
-          expect(server.currencies.toSorted()).toEqual(fixture.currencies.toSorted());
-        });
-      }
+describe("the fixture engine against the server", () => {
+  for (const id of ["main", "usd-only", "dual", "unknown-currency", "partial"] as const) {
+    for (const range of ["all", "30d", "7d"] as const) {
+      it(`${id} · ${range}: summary, usage, per-currency cost, coverage and unpriced reasons agree`, () => {
+        const scenario = SCENARIOS[id]();
+        const query: UsageSummaryQuery = { range };
+        const fixture = summaryResponse(scenario, query);
+        const server = serverFor(scenario).summary(principalOf(OWNER), query);
+
+        expect(server.summary.requests).toBe(fixture.summary.requests);
+        expect(server.summary.results).toEqual(fixture.summary.results);
+        expect(server.summary.usage).toEqual(fixture.summary.usage);
+        expect(server.summary.cost).toEqual(fixture.summary.cost);
+        expect(server.costDetail.coverage).toEqual(fixture.costDetail.coverage);
+        expect(reasons(server)).toEqual(reasons(fixture));
+        expect(costTotals(server)).toEqual(costTotals(fixture));
+      });
     }
   }
 });

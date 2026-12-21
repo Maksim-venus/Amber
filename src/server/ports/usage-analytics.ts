@@ -26,8 +26,6 @@ export interface UsageAnalyticsRepository {
   identities(scope: UsageScope): UsageIdentityRow[];
   /** Time of the earliest call matching the scope, ignoring its time bounds; `null` when there is none. */
   earliest(scope: UsageScope): number | null;
-  /** Currency codes found in the owner's price snapshots over all time, as written. */
-  currencies(owner: string): string[];
   /** Names of the owner's profiles that still exist. */
   profileNames(owner: string): UsageProfileName[];
   /** The name the newest call recorded for each of the given profiles; for profiles that no longer exist. */

@@ -1,6 +1,8 @@
 import {
+  USAGE_CURRENCY_ORDER,
   USAGE_RESULTS,
   USAGE_UNPRICED_REASONS,
+  type Money,
   type UsageCostCell,
   type UsageMetric,
   type UsageModalityUsage,
@@ -32,8 +34,12 @@ function asrTokens(group: PricedInput): bigint {
   return group.modality === "asr" ? group.rawInput + group.output : 0n;
 }
 
-/** What a group adds to a chart or ranking of `metric`; cost is in cost-denominator units and only counts in `currency`. */
-export function metricOf(metric: UsageMetric, group: PricedInput, pricing: GroupPricing, currency: PriceCurrency): bigint {
+/**
+ * What a group adds to a chart or ranking of `metric`. Cost is in cost-denominator units and
+ * only adds to the series of the group's own currency, since amounts are never converted;
+ * `currency` is ignored by every other metric.
+ */
+export function metricOf(metric: UsageMetric, group: PricedInput, pricing: GroupPricing, currency: PriceCurrency | null): bigint {
   switch (metric) {
     case "cost":
       return pricing.kind === "counted" && pricing.currency === currency ? pricing.cost : 0n;
@@ -53,19 +59,37 @@ interface Coverage {
   total: bigint;
 }
 
+/** Exact sums kept apart by currency: different currencies are listed side by side, never added. */
+export class CurrencySums {
+  private readonly sums = new Map<PriceCurrency, { requests: bigint; cost: bigint }>();
+
+  add(currency: PriceCurrency, requests: bigint, cost: bigint): void {
+    const entry = this.sums.get(currency) ?? { requests: 0n, cost: 0n };
+    entry.requests += requests;
+    entry.cost += cost;
+    this.sums.set(currency, entry);
+  }
+
+  /** One amount per currency that counted at least one request, in the fixed currency order. */
+  amounts(): Money[] {
+    return USAGE_CURRENCY_ORDER.flatMap((currency) => {
+      const entry = this.sums.get(currency);
+      return entry === undefined || entry.requests === 0n ? [] : [toMoney(currency, entry.cost)];
+    });
+  }
+}
+
 /** Running sums over groups of calls: one summary, one model or one activity. */
 export class UsageTotals {
-  private readonly currency: PriceCurrency;
   private requests = 0n;
   private readonly results: Record<UsageResult, bigint> = { succeeded: 0n, failed: 0n, outcome_unknown: 0n, cancelled: 0n };
   private llmRequests = 0n;
   private asrRequests = 0n;
   private readonly llm = { input: 0n, output: 0n, reasoning: 0n, cacheRead: 0n, cacheWrite: 0n, cacheWrite1h: 0n };
   private readonly asr = { audioMs: 0n, billedInput: 0n, billedOutput: 0n };
-  private costSum = 0n;
+  private readonly costs = new CurrencySums();
   private counted = 0n;
-  private inCurrency = 0n;
-  private otherCurrency = 0n;
+  private withCurrency = 0n;
   private unknownCurrency = 0n;
   private readonly leftOut = new Map<UsageUnpricedReason, { requests: bigint; modelKeys: Set<string> }>();
   private readonly cache = { cacheRead: 0n, reportedInput: 0n, reportedRequests: 0n };
@@ -74,10 +98,6 @@ export class UsageTotals {
   private readonly llmCoverage: Coverage = { counted: 0n, total: 0n };
   private readonly asrCoverage: Coverage = { counted: 0n, total: 0n };
   private readonly audioCoverage: Coverage = { counted: 0n, total: 0n };
-
-  constructor(currency: PriceCurrency) {
-    this.currency = currency;
-  }
 
   /** Adds a group; `modelKey` names the model for the list of models behind each left-out reason. */
   add(group: PricedInput, pricing: GroupPricing, modelKey: string): void {
@@ -125,15 +145,13 @@ export class UsageTotals {
       this.noteLeftOut("no_snapshot", group.requests, modelKey);
       return;
     }
-    if (pricing.currency !== null && pricing.currency !== this.currency) {
-      this.otherCurrency += group.requests;
-      return;
-    }
-    this.inCurrency += group.requests;
+    // A snapshot whose currency can no longer be read still says the call was priced at all,
+    // so it counts with the priced requests and its reason is reported, as for any currency.
+    this.withCurrency += group.requests;
     this.addCoverage(group, pricing.kind === "counted");
     if (pricing.kind === "counted") {
       this.counted += group.requests;
-      this.costSum += pricing.cost;
+      this.costs.add(pricing.currency, group.requests, pricing.cost);
     } else {
       this.noteLeftOut(pricing.reason, group.requests, modelKey);
     }
@@ -195,16 +213,15 @@ export class UsageTotals {
 
   costCell(): UsageCostCell {
     return {
-      amount: this.counted === 0n ? null : toMoney(this.currency, this.costSum),
+      amounts: this.costs.amounts(),
       counted: toCount(this.counted),
-      inCurrency: toCount(this.inCurrency),
-      otherCurrency: toCount(this.otherCurrency),
+      withCurrency: toCount(this.withCurrency),
       unknownCurrency: toCount(this.unknownCurrency),
       topReason: this.topReason(),
     };
   }
 
-  /** The commonest reason a request in the display currency was left out; ties go to the earlier reason. */
+  /** The commonest reason a request with a snapshot was left out, whatever its currency; ties go to the earlier reason. */
   private topReason(): UsageCostCell["topReason"] {
     let best: UsageUnpricedReason | null = null;
     let bestCount = 0n;
@@ -215,7 +232,7 @@ export class UsageTotals {
         bestCount = entry.requests;
       }
     }
-    if (best === null && this.inCurrency === 0n && this.otherCurrency === 0n && this.unknownCurrency > 0n) {
+    if (best === null && this.withCurrency === 0n && this.unknownCurrency > 0n) {
       return "no_snapshot";
     }
     return best;

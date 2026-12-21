@@ -1,5 +1,4 @@
 import { USAGE_LEGACY_CREDENTIAL, type UsageActivity, type UsageCall } from "../../shared/dto/usage-analytics.ts";
-import type { PriceCurrency } from "../../shared/model-pricing.ts";
 import {
   activityKeyText,
   parseActivityIdentity,
@@ -99,7 +98,7 @@ export function activityDtos(
       return [];
     }
     const links = linksOf(identity, own.map((entry) => entry.group));
-    const totals = totalsOf(own, context.currency);
+    const totals = totalsOf(own);
     return [
       {
         group: encodeGroup(key.key),
@@ -127,16 +126,13 @@ export function activityDtos(
   });
 }
 
-/** What one call contributes: its amount, or why it contributes none. */
-function callCost(pricing: GroupPricing, currency: PriceCurrency): UsageCall["cost"] {
+/** What one call contributes, in its own currency, or why it contributes none. */
+function callCost(pricing: GroupPricing): UsageCall["cost"] {
   if (pricing.kind === "no_snapshot") {
     return { status: "not_counted", amount: null, currency: null, reason: "no_snapshot" };
   }
-  if (pricing.currency !== null && pricing.currency !== currency) {
-    return { status: "other_currency", amount: null, currency: pricing.currency, reason: null };
-  }
   if (pricing.kind === "counted") {
-    return { status: "counted", amount: toMoney(currency, pricing.cost), currency, reason: null };
+    return { status: "counted", amount: toMoney(pricing.currency, pricing.cost), currency: pricing.currency, reason: null };
   }
   return { status: "not_counted", amount: null, currency: pricing.currency, reason: pricing.reason };
 }
@@ -155,7 +151,7 @@ export function callDtos(rows: readonly UsageCallRow[], context: PricingContext,
     result: group.result,
     accepted: (group.flags & USAGE_FLAG.accepted) !== 0,
     inputMissing: (group.flags & USAGE_FLAG.inputMissing) !== 0,
-    usage: totalsOf([{ group, pricing, modelKey: modelKeyOf(group) }], context.currency).usage(),
-    cost: callCost(pricing, context.currency),
+    usage: totalsOf([{ group, pricing, modelKey: modelKeyOf(group) }]).usage(),
+    cost: callCost(pricing),
   }));
 }

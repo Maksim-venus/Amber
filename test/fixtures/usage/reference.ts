@@ -1,4 +1,4 @@
-import { USAGE_UNPRICED_REASONS, type UsageUnpricedReason } from "../../../src/shared/dto/usage-analytics.ts";
+import { USAGE_CURRENCY_ORDER, USAGE_UNPRICED_REASONS, type UsageUnpricedReason } from "../../../src/shared/dto/usage-analytics.ts";
 import { PRICE_CURRENCIES, priceSnapshotSchema, pricingFitsScope, type PriceCurrency, type PriceUnit } from "../../../src/shared/model-pricing.ts";
 import type { SqliteConnection } from "../../../src/server/adapters/sqlite/database.ts";
 import { insertAsrUsage, insertLlmUsage, type AsrUsageInput, type LlmUsageInput } from "./rows.ts";
@@ -186,24 +186,24 @@ export function referenceCost(call: ReferenceCall): ReferenceCost {
 // The figures the page shows, as plain sums over calls ---------------------------------------
 
 export interface ReferenceCell {
-  amount: string | null;
+  /** Exact per-currency sums in the fixed currency order, only for currencies with something counted. */
+  amounts: Array<{ currency: PriceCurrency; amount: string }>;
   counted: number;
-  inCurrency: number;
-  otherCurrency: number;
+  /** Requests with a snapshot, counted or not, whether or not its currency could be read. */
+  withCurrency: number;
   unknownCurrency: number;
   topReason: UsageUnpricedReason | null;
-  /** In-currency requests left out, by reason; `no_snapshot` counts the unknown-currency ones. */
+  /** Left-out requests by reason; `no_snapshot` counts the unknown-currency ones. */
   leftOut: Map<UsageUnpricedReason, number>;
   coverage: { llmTokens: [bigint, bigint]; asrTokens: [bigint, bigint]; audioMs: [bigint, bigint] };
 }
 
-export function referenceCell(calls: readonly ReferenceCall[], currency: PriceCurrency): ReferenceCell {
-  let sum = ZERO;
+export function referenceCell(calls: readonly ReferenceCall[]): ReferenceCell {
+  const sums = new Map<PriceCurrency, { requests: number; sum: Rational }>();
   const cell: ReferenceCell = {
-    amount: null,
+    amounts: [],
     counted: 0,
-    inCurrency: 0,
-    otherCurrency: 0,
+    withCurrency: 0,
     unknownCurrency: 0,
     topReason: null,
     leftOut: new Map(),
@@ -216,11 +216,7 @@ export function referenceCell(calls: readonly ReferenceCall[], currency: PriceCu
       cell.leftOut.set("no_snapshot", (cell.leftOut.get("no_snapshot") ?? 0) + 1);
       continue;
     }
-    if (cost.currency !== null && cost.currency !== currency) {
-      cell.otherCurrency += 1;
-      continue;
-    }
-    cell.inCurrency += 1;
+    cell.withCurrency += 1;
     const tokens = big(call.modality === "llm" ? call.input : call.billedInput) + big(call.modality === "llm" ? call.output : call.billedOutput);
     const slot = call.modality === "llm" ? cell.coverage.llmTokens : cell.coverage.asrTokens;
     slot[1] += tokens;
@@ -228,14 +224,18 @@ export function referenceCell(calls: readonly ReferenceCall[], currency: PriceCu
     cell.coverage.audioMs[1] += audio;
     if (cost.status === "counted") {
       cell.counted += 1;
-      sum = add(sum, cost.cost);
+      const entry = sums.get(cost.currency) ?? { requests: 0, sum: ZERO };
+      sums.set(cost.currency, { requests: entry.requests + 1, sum: add(entry.sum, cost.cost) });
       slot[0] += tokens;
       cell.coverage.audioMs[0] += audio;
     } else {
       cell.leftOut.set(cost.reason, (cell.leftOut.get(cost.reason) ?? 0) + 1);
     }
   }
-  cell.amount = cell.counted === 0 ? null : format(sum);
+  cell.amounts = USAGE_CURRENCY_ORDER.flatMap((currency) => {
+    const entry = sums.get(currency);
+    return entry === undefined ? [] : [{ currency, amount: format(entry.sum) }];
+  });
   let best = 0;
   for (const reason of USAGE_UNPRICED_REASONS) {
     const count = reason === "no_snapshot" ? 0 : (cell.leftOut.get(reason) ?? 0);
@@ -244,7 +244,7 @@ export function referenceCell(calls: readonly ReferenceCall[], currency: PriceCu
       cell.topReason = reason;
     }
   }
-  if (cell.topReason === null && cell.inCurrency === 0 && cell.otherCurrency === 0 && cell.unknownCurrency > 0) {
+  if (cell.topReason === null && cell.withCurrency === 0 && cell.unknownCurrency > 0) {
     cell.topReason = "no_snapshot";
   }
   return cell;

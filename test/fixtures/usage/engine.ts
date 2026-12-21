@@ -7,8 +7,10 @@ import {
 import {
   encodeModelKey,
   encodeProfileKey,
+  USAGE_CURRENCY_ORDER,
   USAGE_LEGACY_CREDENTIAL,
   USAGE_METRICS,
+  USAGE_UNPRICED_REASONS,
   usageActivitiesResponseSchema,
   usageCacheObservedResponseSchema,
   usageCallsResponseSchema,
@@ -231,12 +233,27 @@ function usageOf(calls: readonly FixtureCall[]): UsageModalityUsage {
   };
 }
 
-function costCell(calls: readonly FixtureCall[], currency: PriceCurrency): UsageCostCell {
+/** Per-currency sums in the fixed currency order, only for currencies with something counted. */
+function amountsOf(sums: ReadonlyMap<PriceCurrency, { requests: number; total: number }>): Money[] {
+  return USAGE_CURRENCY_ORDER.flatMap((currency) => {
+    const entry = sums.get(currency);
+    return entry === undefined || entry.requests === 0 ? [] : [money(currency, entry.total)];
+  });
+}
+
+function addTo(sums: Map<PriceCurrency, { requests: number; total: number }>, currency: PriceCurrency, amount: number): void {
+  const entry = sums.get(currency) ?? { requests: 0, total: 0 };
+  entry.requests += 1;
+  entry.total += amount;
+  sums.set(currency, entry);
+}
+
+/** Each call counts in its own currency; currencies are summed side by side, never converted. */
+function costCell(calls: readonly FixtureCall[]): UsageCostCell {
   let counted = 0;
-  let inCurrency = 0;
-  let otherCurrency = 0;
+  let withCurrency = 0;
   let unknownCurrency = 0;
-  let total = 0;
+  const sums = new Map<PriceCurrency, { requests: number; total: number }>();
   const reasons = new Map<UsageUnpricedReason, number>();
   for (const call of calls) {
     const evaluation = evaluateCall(call);
@@ -244,26 +261,23 @@ function costCell(calls: readonly FixtureCall[], currency: PriceCurrency): Usage
       unknownCurrency += 1;
       continue;
     }
-    if (evaluation.currency !== currency) {
-      otherCurrency += 1;
-      continue;
-    }
-    inCurrency += 1;
+    withCurrency += 1;
     if (evaluation.amount === null) {
       if (evaluation.reason !== null) reasons.set(evaluation.reason, (reasons.get(evaluation.reason) ?? 0) + 1);
     } else {
       counted += 1;
-      total += evaluation.amount;
+      addTo(sums, evaluation.currency, evaluation.amount);
     }
   }
-  const top = [...reasons.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  // Ties go to the reason listed first, as on the server.
+  const top =
+    [...reasons.entries()].sort((a, b) => b[1] - a[1] || USAGE_UNPRICED_REASONS.indexOf(a[0]) - USAGE_UNPRICED_REASONS.indexOf(b[0]))[0]?.[0] ?? null;
   return {
-    amount: counted === 0 ? null : money(currency, total),
+    amounts: amountsOf(sums),
     counted,
-    inCurrency,
-    otherCurrency,
+    withCurrency,
     unknownCurrency,
-    topReason: top ?? (inCurrency === 0 && unknownCurrency > 0 && otherCurrency === 0 ? "no_snapshot" : null),
+    topReason: top ?? (withCurrency === 0 && unknownCurrency > 0 ? "no_snapshot" : null),
   };
 }
 
@@ -304,7 +318,8 @@ function defaultGranularity(filter: Filter, allowed: readonly UsageGranularity[]
   return allowed.includes(wanted) ? wanted : (allowed[0] ?? "month");
 }
 
-function metricValue(call: FixtureCall, metric: UsageMetric, currency: PriceCurrency): number {
+/** `currency` only matters to cost, which counts each call in its own currency. */
+function metricValue(call: FixtureCall, metric: UsageMetric, currency: PriceCurrency | null): number {
   switch (metric) {
     case "cost": {
       const evaluation = evaluateCall(call);
@@ -331,7 +346,7 @@ function belongsTo(call: FixtureCall, modelKey: string | null, main: readonly st
 function buildSeries(
   calls: readonly FixtureCall[],
   metric: UsageMetric,
-  currency: PriceCurrency,
+  currency: PriceCurrency | null,
   granularity: UsageGranularity,
   range: { from: number | null; to: number },
   colors: Map<string, UsageColorKey>,
@@ -356,10 +371,10 @@ function buildSeries(
       buckets.push({ start, end, values: values.map((value) => metricText(metric, value)), total: metricText(metric, sum(values)) });
     }
   }
-  return { metric, series, buckets };
+  return { metric, currency, series, buckets };
 }
 
-function buildModels(calls: readonly FixtureCall[], currency: PriceCurrency, colors: Map<string, UsageColorKey>): UsageSummaryResponse["models"] {
+function buildModels(calls: readonly FixtureCall[], colors: Map<string, UsageColorKey>): UsageSummaryResponse["models"] {
   const groups = new Map<string, FixtureCall[]>();
   for (const call of calls) groups.set(modelKeyOf(call.model), [...(groups.get(modelKeyOf(call.model)) ?? []), call]);
   return [...groups.entries()].map(([modelKey, items]) => {
@@ -376,7 +391,7 @@ function buildModels(calls: readonly FixtureCall[], currency: PriceCurrency, col
       requests: items.length,
       results: countResults(items),
       usage: usageOf(items),
-      cost: costCell(items, currency),
+      cost: costCell(items),
     };
   });
 }
@@ -407,40 +422,35 @@ function buildOptions(scenario: FixtureScenario, filter: Filter): UsageSummaryRe
   };
 }
 
-function buildCostDetail(calls: readonly FixtureCall[], currency: PriceCurrency, wantSimulation: boolean): UsageSummaryResponse["costDetail"] {
+function buildCostDetail(calls: readonly FixtureCall[], wantSimulation: boolean): UsageSummaryResponse["costDetail"] {
   const reasons = new Map<UsageUnpricedReason, { requests: number; modelKeys: Set<string> }>();
   const coverage = { llm: [0, 0], asr: [0, 0], audio: [0, 0] };
-  let simulated = 0;
+  const simulated = new Map<PriceCurrency, { requests: number; total: number }>();
   let simulatedRequests = 0;
   let unavailable = 0;
   for (const call of calls) {
     const evaluation = evaluateCall(call);
-    const llmTokens = call.llm === undefined ? 0 : call.llm.input + call.llm.output;
-    const asrTokens = call.asr === undefined ? 0 : (call.asr.billedInput ?? 0) + (call.asr.billedOutput ?? 0);
-    const counted = evaluation.currency === currency && evaluation.amount !== null;
-    coverage.llm = [(coverage.llm[0] as number) + (counted ? llmTokens : 0), (coverage.llm[1] as number) + llmTokens];
-    coverage.asr = [(coverage.asr[0] as number) + (counted ? asrTokens : 0), (coverage.asr[1] as number) + asrTokens];
-    // Audio only counts towards the coverage of models that bill by the second, under the frozen or the current price.
-    const audio = call.asr?.audioMs ?? 0;
-    const billsAudio = call.price?.audioPerSecond !== undefined || call.model.currentPrice?.audioPerSecond !== undefined;
-    coverage.audio = [
-      (coverage.audio[0] as number) + (counted && call.price?.audioPerSecond !== undefined ? audio : 0),
-      (coverage.audio[1] as number) + (billsAudio ? audio : 0),
-    ];
-    if (counted) {
-      simulated += evaluation.amount ?? 0;
-      continue;
-    }
-    if (evaluation.currency !== null && evaluation.currency !== currency) continue;
     if (evaluation.reason !== null) {
       const entry = reasons.get(evaluation.reason) ?? { requests: 0, modelKeys: new Set<string>() };
       entry.requests += 1;
       entry.modelKeys.add(modelKeyOf(call.model));
       reasons.set(evaluation.reason, entry);
     }
+    // Only calls with a snapshot belong to the coverage, whatever its currency.
+    if (evaluation.currency !== null) {
+      const counted = evaluation.amount !== null;
+      const llmTokens = call.llm === undefined ? 0 : call.llm.input + call.llm.output;
+      const asrTokens = call.asr === undefined ? 0 : (call.asr.billedInput ?? 0) + (call.asr.billedOutput ?? 0);
+      const audio = call.asr?.audioMs ?? 0;
+      coverage.llm = [(coverage.llm[0] as number) + (counted ? llmTokens : 0), (coverage.llm[1] as number) + llmTokens];
+      coverage.asr = [(coverage.asr[0] as number) + (counted ? asrTokens : 0), (coverage.asr[1] as number) + asrTokens];
+      coverage.audio = [(coverage.audio[0] as number) + (counted ? audio : 0), (coverage.audio[1] as number) + audio];
+      continue;
+    }
+    // Simulation only prices the calls that were sent without any snapshot, each in the currency of its current price.
     const again = simulate(call);
-    if (again !== undefined && again.currency === currency) {
-      simulated += again.amount ?? 0;
+    if (again !== undefined && again.currency !== null && again.amount !== null) {
+      addTo(simulated, again.currency, again.amount);
       simulatedRequests += 1;
     } else {
       unavailable += 1;
@@ -448,9 +458,12 @@ function buildCostDetail(calls: readonly FixtureCall[], currency: PriceCurrency,
   }
   const pair = ([counted, total]: number[]) => ({ counted: text(counted ?? 0), total: text(total ?? 0) });
   return {
-    unpriced: [...reasons.entries()].map(([reason, entry]) => ({ reason, requests: entry.requests, modelKeys: [...entry.modelKeys] })),
+    unpriced: USAGE_UNPRICED_REASONS.flatMap((reason) => {
+      const entry = reasons.get(reason);
+      return entry === undefined ? [] : [{ reason, requests: entry.requests, modelKeys: [...entry.modelKeys].sort() }];
+    }),
     coverage: { llmTokens: pair(coverage.llm), asrTokens: pair(coverage.asr), audioMs: pair(coverage.audio) },
-    simulated: wantSimulation ? { cost: money(currency, simulated), requests: simulatedRequests, unavailable } : null,
+    simulated: wantSimulation ? { amounts: amountsOf(simulated), requests: simulatedRequests, unavailable } : null,
   };
 }
 
@@ -460,19 +473,16 @@ export function summaryResponse(scenario: FixtureScenario, query: UsageSummaryQu
   const allowed = allowedGranularities(range);
   const granularity = query.granularity !== undefined && allowed.includes(query.granularity) ? query.granularity : defaultGranularity(query, allowed);
   const colors = colorKeys(scenario);
-  const currencies = [...new Set(scenario.calls.map((call) => call.price?.currency).filter((value): value is PriceCurrency => value !== undefined))];
   const llmCalls = calls.filter((call) => call.model.profile.modality === "llm");
   const reported = llmCalls.filter((call) => call.llm?.cacheRead !== undefined);
   const response: UsageSummaryResponse = {
     range: { preset: query.range, from: range.from, to: range.to },
     granularity,
     allowedGranularities: allowed,
-    displayCurrency: query.displayCurrency,
-    currencies,
     summary: {
       requests: calls.length,
       results: countResults(calls),
-      cost: costCell(calls, query.displayCurrency),
+      cost: costCell(calls),
       usage: usageOf(calls),
       cacheHit:
         reported.length === 0
@@ -486,9 +496,14 @@ export function summaryResponse(scenario: FixtureScenario, query: UsageSummaryQu
       inputMissingRequests: llmCalls.filter((call) => call.llm !== undefined && call.llm.input === 0 && call.llm.output > 0).length,
       acceptedRequests: calls.filter((call) => call.accepted === true).length,
     },
-    costDetail: buildCostDetail(calls, query.displayCurrency, query.simulate === "1"),
-    series: USAGE_METRICS.map((metric) => buildSeries(calls, metric, query.displayCurrency, granularity, range, colors)),
-    models: buildModels(calls, query.displayCurrency, colors),
+    costDetail: buildCostDetail(calls, query.simulate === "1"),
+    // Cost has one series per currency, always both, so the page never has to guess which exist.
+    series: USAGE_METRICS.flatMap((metric) =>
+      metric === "cost"
+        ? USAGE_CURRENCY_ORDER.map((currency) => buildSeries(calls, metric, currency, granularity, range, colors))
+        : [buildSeries(calls, metric, null, granularity, range, colors)],
+    ),
+    models: buildModels(calls, colors),
     options: buildOptions(scenario, query),
   };
   return usageSummaryResponseSchema.parse(response);
@@ -496,7 +511,7 @@ export function summaryResponse(scenario: FixtureScenario, query: UsageSummaryQu
 
 // Activities ------------------------------------------------------------------------------------
 
-function activityOf(group: FixtureGroup, items: readonly FixtureCall[], currency: PriceCurrency): UsageActivity {
+function activityOf(group: FixtureGroup, items: readonly FixtureCall[]): UsageActivity {
   const byModel = new Map<string, FixtureCall[]>();
   for (const call of items) byModel.set(modelKeyOf(call.model), [...(byModel.get(modelKeyOf(call.model)) ?? []), call]);
   const models = [...byModel.entries()]
@@ -518,7 +533,7 @@ function activityOf(group: FixtureGroup, items: readonly FixtureCall[], currency
     requests: items.length,
     results: countResults(items),
     usage: usageOf(items),
-    cost: costCell(items, currency),
+    cost: costCell(items),
   };
 }
 
@@ -526,15 +541,13 @@ export function activitiesResponse(scenario: FixtureScenario, query: UsageActivi
   const calls = scenario.calls.filter((call) => matches(call, query, scenario));
   const groups = new Map<string, FixtureCall[]>();
   for (const call of calls) groups.set(call.group.id, [...(groups.get(call.group.id) ?? []), call]);
-  const all = [...groups.values()].map((items) => activityOf((items[0] as FixtureCall).group, items, query.displayCurrency)).sort((a, b) => b.startedAt - a.startedAt);
+  const all = [...groups.values()].map((items) => activityOf((items[0] as FixtureCall).group, items)).sort((a, b) => b.startedAt - a.startedAt);
   const offset = (query.page - 1) * query.pageSize;
   return usageActivitiesResponseSchema.parse({ items: all.slice(offset, offset + query.pageSize), total: all.length, page: query.page, pageSize: query.pageSize });
 }
 
-function callOf(call: FixtureCall, currency: PriceCurrency): UsageCall {
+function callOf(call: FixtureCall): UsageCall {
   const evaluation = evaluateCall(call);
-  const counted = evaluation.currency === currency && evaluation.amount !== null;
-  const otherCurrency = evaluation.currency !== null && evaluation.currency !== currency;
   const profile = call.model.profile;
   const setAt = profile.versions.find((version) => version.id === call.version)?.setAt ?? null;
   return {
@@ -551,18 +564,16 @@ function callOf(call: FixtureCall, currency: PriceCurrency): UsageCall {
     accepted: call.accepted === true,
     inputMissing: call.llm !== undefined && call.llm.input === 0 && call.llm.output > 0,
     usage: usageOf([call]),
-    cost: {
-      status: counted ? "counted" : otherCurrency ? "other_currency" : "not_counted",
-      amount: counted && evaluation.amount !== null ? money(currency, evaluation.amount) : null,
-      currency: evaluation.currency,
-      reason: counted || otherCurrency ? null : evaluation.reason,
-    },
+    cost:
+      evaluation.currency !== null && evaluation.amount !== null
+        ? { status: "counted", amount: money(evaluation.currency, evaluation.amount), currency: evaluation.currency, reason: null }
+        : { status: "not_counted", amount: null, currency: evaluation.currency, reason: evaluation.reason },
   };
 }
 
 export function callsResponse(scenario: FixtureScenario, query: UsageCallsQuery): UsageCallsResponse {
   const calls = scenario.calls.filter((call) => call.group.id === query.group && matches(call, query, scenario)).sort((a, b) => a.at - b.at);
-  return usageCallsResponseSchema.parse({ items: calls.map((call) => callOf(call, query.displayCurrency)) });
+  return usageCallsResponseSchema.parse({ items: calls.map(callOf) });
 }
 
 export function cacheObservedResponse(scenario: FixtureScenario): UsageCacheObservedResponse {

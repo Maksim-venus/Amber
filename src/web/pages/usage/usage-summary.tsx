@@ -5,14 +5,14 @@ import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import type { UsageResult, UsageSummaryResponse } from "../../../shared/dto/usage-analytics.ts";
-import type { PriceCurrency } from "../../../shared/model-pricing.ts";
 import { formatCompactCount, formatCount } from "../../format.ts";
 import { EmptyState, Skeleton } from "../../ui/feedback.tsx";
 import { TEXT_ACTION_CLASS } from "../../ui/notice.tsx";
 import { Tooltip } from "../../ui/tooltip.tsx";
 import { UsageCostDetail } from "./usage-cost-detail.tsx";
 import { useNarrowLayout } from "./usage-layout.tsx";
-import { audioText, costView, otherCurrency, RESULT_TONE } from "./usage-present.ts";
+import { MoneyList } from "./usage-money.tsx";
+import { audioText, RESULT_TONE } from "./usage-present.ts";
 
 type Summary = UsageSummaryResponse["summary"];
 
@@ -54,13 +54,14 @@ function FillBar(props: { ratio: number; label: string }) {
 /**
  * The headline number. It steps down a size, and drops its unit, where three columns of the
  * page's own container are too narrow for "150.9 万 / 28.2 万 tokens"; the caption beneath names the unit anyway.
+ * `wrap` lets a list of amounts break onto a second line rather than cut off its second currency.
  */
-function MainNumber(props: { children: ReactNode; unit?: string }) {
+function MainNumber(props: { children: ReactNode; unit?: string; wrap?: boolean }) {
   // A stacked band has the whole width to itself, so it keeps the full size and the unit.
   const narrow = useNarrowLayout();
   return (
     <p className={`flex items-baseline gap-1.5 leading-8 font-semibold tabular-nums ${narrow ? "text-2xl" : "text-xl @[1200px]:text-2xl"}`}>
-      <span className="min-w-0 truncate" title={typeof props.children === "string" ? props.children : undefined}>
+      <span className={`min-w-0 ${props.wrap === true ? "" : "truncate"}`} title={typeof props.children === "string" ? props.children : undefined}>
         {props.children}
       </span>
       {props.unit === undefined ? null : <span className={`shrink-0 text-xs font-normal text-muted ${narrow ? "" : "hidden @[1200px]:inline"}`}>{props.unit}</span>}
@@ -70,40 +71,15 @@ function MainNumber(props: { children: ReactNode; unit?: string }) {
 
 const CALL_RESULTS: readonly UsageResult[] = ["succeeded", "failed", "outcome_unknown", "cancelled"];
 
-function costColumn(props: {
-  summary: Summary;
-  currency: PriceCurrency;
-  detailOpen: boolean;
-  onDetailOpen: (open: boolean) => void;
-  onCurrency: (currency: PriceCurrency) => void;
-  detail: ReactNode;
-  t: TFunction;
-}): SummaryColumn {
-  const { summary, currency, t } = props;
+function costColumn(props: { summary: Summary; detailOpen: boolean; onDetailOpen: (open: boolean) => void; detail: ReactNode; t: TFunction }): SummaryColumn {
+  const { summary, t } = props;
   const cell = summary.cost;
-  const view = costView(cell, currency);
-  const other = otherCurrency(currency);
-  const currencyName = t(`usage.currencyNames.${currency}`);
-  const otherName = t(`usage.currencyNames.${other}`);
   const parts: string[] = [];
-  if (cell.otherCurrency > 0 && cell.inCurrency > 0) parts.push(t("usage.summary.otherCurrencyRequests", { n: formatCount(cell.otherCurrency), currency: otherName }));
   if (cell.unknownCurrency > 0) parts.push(t("usage.summary.unknownRequests", { n: formatCount(cell.unknownCurrency) }));
 
   let caption: ReactNode = "—";
-  if (cell.inCurrency > 0) {
-    caption = t("usage.summary.coverage", { counted: formatCount(cell.counted), total: formatCount(cell.inCurrency), currency: currencyName });
-  } else if (cell.otherCurrency > 0) {
-    caption = (
-      <button
-        type="button"
-        className={`max-w-full truncate ${TEXT_ACTION_CLASS}`}
-        data-testid="usage-switch-currency"
-        title={t("usage.summary.switchCurrency", { currency: otherName })}
-        onClick={() => props.onCurrency(other)}
-      >
-        {t("usage.summary.switchCurrency", { currency: otherName })}
-      </button>
-    );
+  if (cell.withCurrency > 0) {
+    caption = t("usage.summary.coverage", { counted: formatCount(cell.counted), total: formatCount(cell.withCurrency) });
   } else if (cell.unknownCurrency > 0) {
     caption = t("usage.summary.currencyUnknown");
   }
@@ -139,8 +115,8 @@ function costColumn(props: {
         </Popover.Portal>
       </Popover.Root>
     ),
-    main: <MainNumber>{view.kind === "amount" ? view.text : "—"}</MainNumber>,
-    bar: cell.inCurrency > 0 ? <FillBar ratio={percent(cell.counted, cell.inCurrency)} label={t("usage.summary.coverageBar")} /> : null,
+    main: cell.amounts.length === 0 ? <MainNumber>—</MainNumber> : <MainNumber wrap><MoneyList amounts={cell.amounts} /></MainNumber>,
+    bar: cell.withCurrency > 0 ? <FillBar ratio={percent(cell.counted, cell.withCurrency)} label={t("usage.summary.coverageBar")} /> : null,
     caption,
     extra:
       parts.length === 0 ? null : (
@@ -341,13 +317,7 @@ export function SummarySkeleton() {
  * The first layer: estimated cost, calls and usage as three equal columns that share one grid,
  * with a one-line stand-in when the range holds no calls.
  */
-export function UsageSummaryPanel(props: {
-  response: UsageSummaryResponse;
-  currency: PriceCurrency;
-  simulate: boolean;
-  onSimulate: (on: boolean) => void;
-  onCurrency: (currency: PriceCurrency) => void;
-}) {
+export function UsageSummaryPanel(props: { response: UsageSummaryResponse; simulate: boolean; onSimulate: (on: boolean) => void }) {
   const { t } = useTranslation();
   const narrow = useNarrowLayout();
   const [detailOpen, setDetailOpen] = useState(false);
@@ -373,10 +343,8 @@ export function UsageSummaryPanel(props: {
   const columns = [
     costColumn({
       summary,
-      currency: props.currency,
       detailOpen,
       onDetailOpen: setDetailOpen,
-      onCurrency: props.onCurrency,
       detail: (
         <UsageCostDetail
           response={props.response}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useUsageActivities, useUsageSummary } from "../../api/queries.ts";
 import { PageHeader } from "../../ui/feedback.tsx";
@@ -15,7 +15,7 @@ import { UsageRecords } from "./usage-records.tsx";
 import { UsageHeatmap, useBeijingToday } from "./usage-heatmap.tsx";
 import { beijingDayStart, heatmapWindow, MS_PER_DAY } from "./usage-heatmap-scale.ts";
 import { AnalysisSkeleton } from "./usage-skeleton.tsx";
-import { activitiesQueryOf, defaultUsageCurrency, heatmapQueryOf, summaryQueryOf, useUsageState } from "./usage-state.ts";
+import { activitiesQueryOf, heatmapQueryOf, summaryQueryOf, useUsageState } from "./usage-state.ts";
 import { SummarySkeleton, UsageSummaryPanel } from "./usage-summary.tsx";
 import { UsageToolbar } from "./usage-toolbar.tsx";
 import { useElementSize } from "./use-element-size.ts";
@@ -36,7 +36,7 @@ export function UsagePage() {
   const { t } = useTranslation();
   useDocumentTitle(t("usage.title"));
   const handle = useUsageState();
-  const { state, currency } = handle;
+  const { state } = handle;
   const [containerRef, container] = useElementSize<HTMLDivElement>(UNMEASURED_SIZE);
   const [scrolled, setScrolled] = useState(false);
   const narrow = container.width < USAGE_NARROW_CONTAINER_PX;
@@ -46,25 +46,14 @@ export function UsagePage() {
   // Kept here rather than in the analysis panel: opening a day may empty the range and unmount the panel.
   const [table, setTable] = useState(false);
 
-  const summary = useUsageSummary(summaryQueryOf(state, currency));
-  // The heat map reads on its own, after the currency is settled, so its failure or slowness never holds up the rest.
+  const summary = useUsageSummary(summaryQueryOf(state));
+  // The heat map reads on its own, so its failure or slowness never holds up the rest.
   const today = useBeijingToday();
   const heatWindow = useMemo(() => heatmapWindow(today), [today]);
-  const heatmap = useUsageSummary(heatmapQueryOf(state, currency, heatWindow), handle.currencyChosen);
+  const heatmap = useUsageSummary(heatmapQueryOf(state, heatWindow));
   const position = useListPosition("usage");
-  // Until the currency is settled the list would be asked for in a currency the user may not see.
-  const activities = useUsageActivities(activitiesQueryOf(state, currency, position), handle.currencyChosen);
+  const activities = useUsageActivities(activitiesQueryOf(state, position));
   const pager = usePagination({ scope: "usage", total: activities.data?.total, totalStale: activities.isPlaceholderData });
-
-  // A first visit shows the owner's only currency, else yuan; the choice is then remembered like any other,
-  // and the address always names the currency so a shared link reads the same.
-  const { chooseCurrency, remembered } = handle;
-  const resolved = summary.data !== undefined && !summary.isPlaceholderData ? summary.data : undefined;
-  useEffect(() => {
-    if (state.currency !== undefined) return;
-    if (remembered !== undefined) chooseCurrency(remembered, { replace: true });
-    else if (resolved !== undefined) chooseCurrency(defaultUsageCurrency(resolved.currencies), { replace: true });
-  }, [state.currency, remembered, resolved, chooseCurrency]);
 
   const data = summary.data;
   const stale = summary.isPlaceholderData;
@@ -80,13 +69,10 @@ export function UsagePage() {
 
   const summaryFailed = summary.isError && data === undefined;
   const heatmapFailed = heatmap.isError && heatmap.data === undefined;
-  // Without a currency the map is never asked for; a failed summary leaves it waiting, so that counts as failed too.
-  const bothFailed = summaryFailed && (heatmapFailed || !handle.currencyChosen);
-  const { currencyChosen } = handle;
+  const bothFailed = summaryFailed && heatmapFailed;
   const { refetch: refetchHeatmap } = heatmap;
-  const retryHeatmap = useCallback((): void => {
-    if (currencyChosen) void refetchHeatmap();
-  }, [currencyChosen, refetchHeatmap]);
+  // Stable, like `openDay`, for the memoised heat map.
+  const retryHeatmap = useCallback((): void => void refetchHeatmap(), [refetchHeatmap]);
   // From the range's options only, so a filter never changes how a version is named or whether it is.
   const profiles = data?.options.profiles;
   const versionLabels = useMemo(() => buildCredentialVersionLabels(profiles ?? [], t, now), [profiles, t, now]);
@@ -102,12 +88,10 @@ export function UsagePage() {
                 <div className={`sticky top-0 z-10 -mx-6 border-b bg-surface px-6 ${scrolled ? "border-line" : "border-transparent"}`} data-testid="usage-sticky">
                   <UsageToolbar
                     state={state}
-                    currency={currency}
                     options={data?.options}
                     versionLabels={versionLabels}
                     now={now}
                     onPatch={handle.patch}
-                    onCurrency={(next) => handle.chooseCurrency(next)}
                   />
                 </div>
                 <div className="flex flex-col gap-6 pt-3">
@@ -130,10 +114,8 @@ export function UsagePage() {
                     <div className={`transition-opacity duration-150 motion-reduce:transition-none ${stale ? "opacity-60" : ""}`}>
                       <UsageSummaryPanel
                         response={data}
-                        currency={currency}
                         simulate={state.simulate}
                         onSimulate={(on) => handle.patch({ simulate: on ? true : null })}
-                        onCurrency={handle.chooseCurrency}
                       />
                     </div>
                   )}
@@ -144,7 +126,6 @@ export function UsagePage() {
                       pending={heatmap.isPending}
                       failed={heatmapFailed}
                       stale={heatmap.isPlaceholderData}
-                      currency={currency}
                       selectedDay={drilledDay}
                       onRetry={retryHeatmap}
                       onOpenDay={openDay}
@@ -159,8 +140,6 @@ export function UsagePage() {
                         error={false}
                         onRetry={() => undefined}
                         state={state}
-                        currency={currency}
-                        onCurrency={handle.chooseCurrency}
                         deletedModels={NO_MODELS}
                         versionLabels={versionLabels}
                       />
@@ -171,7 +150,7 @@ export function UsagePage() {
                         response={data}
                         view={state.view}
                         metric={state.metric}
-                        currency={currency}
+                        preferredCurrency={handle.preferredCurrency}
                         modelKey={state.modelKey}
                         versionLabels={versionLabels}
                         stale={stale}
@@ -187,8 +166,6 @@ export function UsagePage() {
                         error={activities.isError && activities.data === undefined}
                         onRetry={() => void activities.refetch()}
                         state={state}
-                        currency={currency}
-                        onCurrency={handle.chooseCurrency}
                         deletedModels={new Set(data.models.filter((model) => model.profileDeleted).map((model) => model.modelKey))}
                         versionLabels={versionLabels}
                       />

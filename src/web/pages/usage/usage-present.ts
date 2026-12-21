@@ -4,14 +4,14 @@ import {
   encodeProfileKey,
   USAGE_LEGACY_CREDENTIAL,
   type UsageCall,
+  type Money,
   type UsageCostCell,
   type UsageModalityUsage,
   type UsageResult,
   type UsageSummaryResponse,
   type UsageUnpricedReason,
 } from "../../../shared/dto/usage-analytics.ts";
-import type { PriceCurrency } from "../../../shared/model-pricing.ts";
-import { beijingDateParts, formatBeijingShortDate, formatBeijingShortDateTime, formatCompactCount, formatCount, formatDuration, formatMoney } from "../../format.ts";
+import { beijingDateParts, formatBeijingShortDate, formatBeijingShortDateTime, formatCompactCount, formatCount, formatDuration } from "../../format.ts";
 
 const MS_PER_MINUTE = 60_000;
 const MS_PER_HOUR = 3_600_000;
@@ -328,41 +328,35 @@ export function resultBadgeClass(result: UsageResult): string {
 // Cost ------------------------------------------------------------------------------------------
 
 export type CostView =
-  /** An amount in the display currency. */
-  | { kind: "amount"; text: string; partial: { counted: number; total: number } | undefined }
-  /** Priced in the other currency only. */
-  | { kind: "other-currency"; currency: PriceCurrency }
+  /** The counted amounts, one per currency, never converted into one another. */
+  | { kind: "amount"; amounts: readonly Money[]; partial: { counted: number; total: number } | undefined }
   /** Not counted, with the commonest reason. */
   | { kind: "none"; reason: UsageUnpricedReason | undefined };
 
-export function otherCurrency(currency: PriceCurrency): PriceCurrency {
-  return currency === "CNY" ? "USD" : "CNY";
-}
-
-/** How a cost cell reads in the display currency; counts are never converted between currencies. */
-export function costView(cell: UsageCostCell, currency: PriceCurrency): CostView {
-  if (cell.amount !== null) {
-    const partial = cell.counted < cell.inCurrency ? { counted: cell.counted, total: cell.inCurrency } : undefined;
-    return { kind: "amount", text: formatMoney(cell.amount), partial };
+/**
+ * How a cost cell reads: its amounts in their own currencies, and how many of the requests that
+ * carry a price were counted. Requests without a known currency are not part of that share; the
+ * summary names them on their own.
+ */
+export function costView(cell: UsageCostCell): CostView {
+  if (cell.amounts.length > 0) {
+    const partial = cell.counted < cell.withCurrency ? { counted: cell.counted, total: cell.withCurrency } : undefined;
+    return { kind: "amount", amounts: cell.amounts, partial };
   }
-  if (cell.inCurrency === 0 && cell.otherCurrency > 0) return { kind: "other-currency", currency: otherCurrency(currency) };
   return { kind: "none", reason: cell.topReason ?? undefined };
 }
 
-/** A single call's cost, in the same terms as an activity's. */
-export function callCostView(cost: UsageCall["cost"], currency: PriceCurrency): CostView {
-  if (cost.status === "counted" && cost.amount !== null) return { kind: "amount", text: formatMoney(cost.amount), partial: undefined };
-  if (cost.status === "other_currency") return { kind: "other-currency", currency: otherCurrency(currency) };
+/** A single call's cost in its own currency, in the same terms as an activity's. */
+export function callCostView(cost: UsageCall["cost"]): CostView {
+  if (cost.status === "counted" && cost.amount !== null) return { kind: "amount", amounts: [cost.amount], partial: undefined };
   return { kind: "none", reason: cost.reason ?? undefined };
 }
 
-/** The short sentence under a dash in a narrow cost cell. */
+/** The short sentence under the amount or the dash of a narrow cost cell. */
 export function costNote(view: CostView, t: TFunction): string | undefined {
   switch (view.kind) {
     case "amount":
       return view.partial === undefined ? undefined : t("usage.cost.partial", { counted: formatCount(view.partial.counted), total: formatCount(view.partial.total) });
-    case "other-currency":
-      return t("usage.cost.pricedIn", { currency: t(`usage.currencyNames.${view.currency}`) });
     case "none":
       return view.reason === undefined ? undefined : t(`usage.reasonShort.${view.reason}`);
   }

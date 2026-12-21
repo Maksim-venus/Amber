@@ -1,14 +1,11 @@
 import { Fragment, useState, type FocusEvent, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import type { UsageModalityUsage } from "../../../shared/dto/usage-analytics.ts";
-import type { PriceCurrency } from "../../../shared/model-pricing.ts";
-import { TEXT_ACTION_CLASS } from "../../ui/notice.tsx";
 import { Tooltip } from "../../ui/tooltip.tsx";
 import {
   breakdownSentence,
   costNote,
   credentialVersionHint,
-  otherCurrency,
   usageBreakdown,
   usageLines,
   versionTagText,
@@ -16,6 +13,7 @@ import {
   type CostView,
   type CredentialVersionLabel,
 } from "./usage-present.ts";
+import { MoneyList } from "./usage-money.tsx";
 
 /**
  * Quantities of a row, one line per modality. A single modality reads as the number with its
@@ -167,32 +165,17 @@ export function VersionTag(props: { labels: readonly CredentialVersionLabel[]; c
 }
 
 /**
- * An amount in the display currency, or a dash with the reason it is missing. A request priced
- * in the other currency offers the switch instead of passing for unpriced.
+ * A cost column's cell: the amounts in their own currencies, or a dash, with the share counted
+ * or the reason beneath. The amounts may take two lines in a narrow column; the note never does.
  */
-export function CostCell(props: { view: CostView; currency: PriceCurrency; onCurrency?: (currency: PriceCurrency) => void }) {
+export function CostCell(props: { view: CostView }) {
   const { t } = useTranslation();
   const { view } = props;
   const note = costNote(view, t);
-  const switchable = view.kind === "other-currency" && props.onCurrency !== undefined;
   return (
     <div className="leading-tight" data-testid="usage-cost-cell">
-      <p className="truncate tabular-nums" title={view.kind === "amount" ? view.text : undefined}>
-        {view.kind === "amount" ? view.text : "—"}
-      </p>
-      {note === undefined ? null : switchable ? (
-        <button
-          type="button"
-          className={`max-w-full truncate text-xs ${TEXT_ACTION_CLASS}`}
-          title={t("usage.cost.switchHint", { currency: t(`usage.currencyNames.${otherCurrency(props.currency)}`) })}
-          onClick={(event) => {
-            event.stopPropagation();
-            props.onCurrency?.(otherCurrency(props.currency));
-          }}
-        >
-          {note}
-        </button>
-      ) : (
+      <p className="tabular-nums">{view.kind === "amount" ? <MoneyList amounts={view.amounts} /> : "—"}</p>
+      {note === undefined ? null : (
         <p className="truncate text-xs text-muted" title={note}>
           {note}
         </p>

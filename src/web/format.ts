@@ -141,6 +141,18 @@ export function formatMoney(money: Money): string {
   return `${symbol}${groupDigits((cents / 100n).toString())}.${(cents % 100n).toString().padStart(2, "0")}`;
 }
 
+/** What stands between two amounts in different currencies: they are listed side by side, never converted or added. */
+export const MONEY_LIST_SEPARATOR = "+";
+
+/**
+ * Amounts in different currencies as one line of text, `$0.50 + ¥0.11`, in the order given; an
+ * empty list is an empty string. For labels and plain sentences; the page draws lists with its own
+ * component, which keeps each amount whole and lets the line break at the separator.
+ */
+export function formatMoneyList(amounts: readonly Money[]): string {
+  return amounts.map(formatMoney).join(` ${MONEY_LIST_SEPARATOR} `);
+}
+
 /** `HH:mm` of a moment in Beijing time. */
 export function formatBeijingTime(epochMs: number): string {
   const { hour, minute } = beijingFields(epochMs);

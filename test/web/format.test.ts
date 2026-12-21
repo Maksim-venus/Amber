@@ -14,6 +14,7 @@ import {
   formatCompactCount,
   formatCount,
   formatMoney,
+  formatMoneyList,
   formatPublishedDate,
   formatPublishedDateTime,
 } from "../../src/web/format.ts";
@@ -92,6 +93,13 @@ describe("estimated cost", () => {
     expect(formatMoney({ currency: "CNY", amount: "0.00000001" })).toBe("< ¥0.01");
     expect(formatMoney({ currency: "USD", amount: "0.0099" })).toBe("< $0.01");
     expect(formatMoney({ currency: "USD", amount: "0.01" })).toBe("$0.01");
+  });
+
+  it("lists amounts in different currencies side by side, in the order given, without adding them", () => {
+    expect(formatMoneyList([{ currency: "USD", amount: "0.5" }, { currency: "CNY", amount: "0.11" }])).toBe("$0.50 + ¥0.11");
+    expect(formatMoneyList([{ currency: "CNY", amount: "3" }])).toBe("¥3.00");
+    expect(formatMoneyList([{ currency: "USD", amount: "0.001" }, { currency: "CNY", amount: "2" }])).toBe("< $0.01 + ¥2.00");
+    expect(formatMoneyList([])).toBe("");
   });
 });
 

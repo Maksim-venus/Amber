@@ -35,7 +35,7 @@ async function box(locator: Locator): Promise<{ x: number; y: number; width: num
 
 const ready = (page: Page): Locator => page.getByTestId("usage-summary-grid");
 
-test("the toolbar is one row: credential, model, currency, then the range at the far right", async ({ page }) => {
+test("the toolbar is one row: credential and model, then the range at the far right", async ({ page }) => {
   const problems: string[] = [];
   page.on("console", (message) => {
     if (message.type() === "error") problems.push(message.text());
@@ -45,13 +45,13 @@ test("the toolbar is one row: credential, model, currency, then the range at the
   await expect(ready(page)).toBeVisible();
   const credential = await box(page.getByTestId("usage-credential"));
   const model = await box(page.getByTestId("usage-model"));
-  const currency = await box(page.getByTestId("usage-currency"));
   const range = await box(page.getByTestId("usage-range"));
   const toolbar = await box(page.getByTestId("usage-toolbar"));
   expect(credential.x).toBeLessThan(model.x);
-  expect(model.x).toBeLessThan(currency.x);
-  expect(currency.x + currency.width).toBeLessThan(range.x);
-  for (const control of [credential, model, currency]) expect(Math.abs(control.y + control.height / 2 - (range.y + range.height / 2))).toBeLessThan(TOLERANCE_PX);
+  expect(model.x + model.width).toBeLessThan(range.x);
+  // Amounts are shown in their own currencies, so the toolbar has no currency menu.
+  await expect(page.getByTestId("usage-currency")).toHaveCount(0);
+  for (const control of [credential, model]) expect(Math.abs(control.y + control.height / 2 - (range.y + range.height / 2))).toBeLessThan(TOLERANCE_PX);
   expect(Math.abs(range.x + range.width - (toolbar.x + toolbar.width))).toBeLessThan(TOLERANCE_PX);
   // The page's own controls use menus; the pager below the content is the shared one.
   await expect(page.locator('[data-testid="usage-toolbar"] select, [data-testid="usage-analysis"] select, [data-testid="usage-records"] select')).toHaveCount(0);
@@ -70,7 +70,7 @@ test("a long chosen model truncates itself while the credential label stays whol
   expect(await label.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
   const model = page.getByTestId("usage-model");
   expect(await model.locator("span").first().evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
-  const tops = [await box(credential), await box(model), await box(page.getByTestId("usage-currency")), await box(page.getByTestId("usage-clear-filters")), await box(page.getByTestId("usage-range"))].map(
+  const tops = [await box(credential), await box(model), await box(page.getByTestId("usage-clear-filters")), await box(page.getByTestId("usage-range"))].map(
     (found) => found.y + found.height / 2,
   );
   for (const top of tops) expect(Math.abs(top - (tops[0] as number))).toBeLessThan(TOLERANCE_PX);
@@ -79,10 +79,10 @@ test("a long chosen model truncates itself while the credential label stays whol
 test("a narrow container puts the range alone on a second row, still at the right", async ({ page }) => {
   await open(page, "/usage", "main", { width: 768, sidebar: 400 });
   await expect(ready(page)).toBeVisible();
-  const currency = await box(page.getByTestId("usage-currency"));
+  const model = await box(page.getByTestId("usage-model"));
   const range = await box(page.getByTestId("usage-range"));
   const toolbar = await box(page.getByTestId("usage-toolbar"));
-  expect(range.y).toBeGreaterThan(currency.y + currency.height - TOLERANCE_PX);
+  expect(range.y).toBeGreaterThan(model.y + model.height - TOLERANCE_PX);
   expect(Math.abs(range.x + range.width - (toolbar.x + toolbar.width))).toBeLessThan(TOLERANCE_PX);
   await expect(page.getByTestId("usage-toolbar")).toHaveAttribute("data-layout", "narrow");
 });
@@ -170,10 +170,43 @@ test("every state in the address is restored on load", async ({ page }) => {
   await open(page, `/usage?range=30d&currency=USD&view=models&granularity=day&model=${model}`);
   await expect(ready(page)).toBeVisible();
   await expect(page.getByTestId("usage-range").getByRole("radio", { name: "30 天" })).toHaveAttribute("aria-checked", "true");
-  await expect(page.getByTestId("usage-currency")).toContainText("美元");
   await expect(page.getByTestId("usage-model")).toContainText("claude-sonnet-4-5");
   await expect(page.getByTestId("usage-tab-models")).toHaveAttribute("data-state", "active");
   await expect(page.getByTestId("usage-model-row")).toHaveCount(1);
+  // The trend's currency is kept in the address even where it has nothing to choose between.
+  expect(new URL(page.url()).searchParams.get("currency")).toBe("USD");
+});
+
+test("costs in two currencies: a $ │ ¥ switch beside the metric, restored from the address, and amounts that break only at the separator", async ({ page }) => {
+  await openAtScenarioNow(page, "/usage?currency=USD", "dual");
+  await expect(ready(page)).toBeVisible();
+  const metric = await box(page.getByTestId("usage-metric"));
+  const choice = page.getByTestId("usage-chart-currency");
+  await expect(choice.getByRole("radio")).toHaveText(["$", "¥"]);
+  await expect(choice.getByRole("radio", { name: "美元" })).toHaveAttribute("aria-checked", "true");
+  const switchBox = await box(choice);
+  // Right beside the metric on the same line, closer to it than the controls are to one another.
+  expect(switchBox.x).toBeGreaterThan(metric.x + metric.width);
+  expect(switchBox.x - (metric.x + metric.width)).toBeLessThan(8);
+  expect(Math.abs(switchBox.y + switchBox.height / 2 - (metric.y + metric.height / 2))).toBeLessThan(TOLERANCE_PX);
+  await expect(page.getByTestId("usage-summary-cost-main")).toHaveText(/^\$[\d,.]+ \+ ¥[\d,.]+$/);
+  // A record of both currencies in the narrow cost column: every amount stays on one line, and when the
+  // two do not fit side by side the second starts a new line with its separator, flush right with the first.
+  const mixed = page.locator('[data-testid="usage-record-row"] [data-testid="usage-money"]:has([data-currency="USD"]):has([data-currency="CNY"])').first();
+  await expect(mixed).toBeVisible();
+  const parts = mixed.locator("[data-currency]");
+  for (const part of [parts.nth(0), parts.nth(1)]) {
+    // One rect per inline fragment (the separator, the space, the figure): count the lines they sit on.
+    const lines = await part.evaluate((element) => new Set([...element.getClientRects()].map((rect) => Math.round(rect.top))).size);
+    expect(lines).toBe(1);
+  }
+  const [dollars, yuan] = [await box(parts.nth(0)), await box(parts.nth(1))];
+  if (yuan.y > dollars.y + TOLERANCE_PX) {
+    await expect(parts.nth(1)).toHaveText(/^\+ ¥/);
+    expect(Math.abs(dollars.x + dollars.width - (yuan.x + yuan.width))).toBeLessThan(TOLERANCE_PX);
+  }
+  await choice.getByRole("radio", { name: "人民币" }).click();
+  await expect(page).toHaveURL(/currency=CNY/);
 });
 
 test("clicking a bar opens it in finer buckets with a breadcrumb back", async ({ page }) => {
@@ -390,7 +423,6 @@ test("the keyboard moves through the heat map, scrolls a square into view and th
 test("a click on a day opens its hourly trend; the breadcrumb climbs and Back returns to before the click", async ({ page }) => {
   await openAtScenarioNow(page, "/usage?range=30d&view=models", "year");
   await expect(page.getByTestId("usage-model-row").first()).toBeVisible();
-  await expect(page).toHaveURL(/currency=CNY/);
   const before = page.url();
   await heatmapCell(page, "2026-11-05").click();
   await expect(page).toHaveURL(new RegExp(`from=${beijing(2026, 11, 5)}&to=${beijing(2026, 11, 6)}`));
@@ -529,9 +561,6 @@ test.describe("screenshots", () => {
     await shoot(page, "main-table-1280-light");
     await page.getByTestId("usage-credential").click();
     await shoot(page, "main-credential-menu-1280-light");
-    await page.keyboard.press("Escape");
-    await page.getByTestId("usage-currency").click();
-    await shoot(page, "main-currency-menu-1280-light");
   });
 
   test("deleted · second page · 1280 · light", async ({ page }) => {
@@ -560,10 +589,16 @@ test.describe("screenshots", () => {
     await shoot(page, "compare-library-1280-light");
   });
 
-  test("main · other currency selected · 1280 · light", async ({ page }) => {
-    await open(page, "/usage?currency=USD", "main");
+  test("dual · trend drawn in dollars, by-model view and an expanded record · 1280 · light", async ({ page }) => {
+    await open(page, "/usage?currency=USD", "dual");
     await page.setViewportSize({ width: 1280, height: TALL_VIEWPORT_HEIGHT });
-    await settle(page, "main", { chart: false });
-    await shoot(page, "main-usd-1280-light");
+    await settle(page, "dual");
+    await shoot(page, "dual-usd-1280-light");
+    await page.getByTestId("usage-record-toggle").nth(1).click();
+    await expect(page.getByTestId("usage-call-row").first()).toBeVisible();
+    await shoot(page, "dual-expanded-1280-light");
+    await page.getByTestId("usage-tab-models").click();
+    await expect(page.getByTestId("usage-model-row").first()).toBeVisible();
+    await shoot(page, "dual-models-1280-light");
   });
 });

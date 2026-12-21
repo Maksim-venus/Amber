@@ -14,7 +14,6 @@ import {
   type UsageSummaryQuery,
   type UsageSummaryResponse,
 } from "../../shared/dto/usage-analytics.ts";
-import { PRICE_CURRENCIES, type PriceCurrency } from "../../shared/model-pricing.ts";
 import { amberError } from "../domain/errors.ts";
 import type { UsageBucketRow, UsageIdentityRow, UsageScope } from "../domain/usage-analytics.ts";
 import type { RequestPrincipal } from "../domain/user.ts";
@@ -98,10 +97,6 @@ function identitiesOf(groups: readonly UsageBucketRow[]): UsageIdentityRow[] {
   return [...identities.values()];
 }
 
-function currenciesOf(found: readonly string[]): PriceCurrency[] {
-  return PRICE_CURRENCIES.filter((currency) => found.includes(currency));
-}
-
 export interface UsageAnalyticsOptions {
   repository: UsageAnalyticsRepository;
   now?: () => number;
@@ -109,8 +104,8 @@ export interface UsageAnalyticsOptions {
 
 /**
  * The analyses behind the AI usage page. Each answers from SQL-grouped integer sums, prices
- * them group by group against the price frozen with each call, and shows one display
- * currency without ever converting between currencies.
+ * them group by group against the price frozen with each call, and sums every currency on its
+ * own without ever converting between currencies.
  */
 export class UsageAnalyticsService {
   private readonly repository: UsageAnalyticsRepository;
@@ -128,13 +123,13 @@ export class UsageAnalyticsService {
     const allowed = allowedGranularities(range);
     const granularity = this.chooseGranularity(query.granularity, range, allowed);
     const scope: UsageScope = { ...filter, ...(range.from === null ? {} : { from: range.from }), to: range.to };
-    const context: PricingContext = { currency: query.displayCurrency, reader: new SnapshotReader() };
+    const context: PricingContext = { reader: new SnapshotReader() };
 
     // One pass over the range serves the totals, the model table, the series and, when no
     // other filter narrows it, the menus: all of them are sums over these groups.
     const evaluated = evaluateGroups(range.from === null ? [] : this.repository.groupsByBucket(scope, granularity), context);
-    const totals = totalsOf(evaluated, context.currency);
-    const models = rankedModels(aggregateModels(evaluated, context.currency));
+    const totals = totalsOf(evaluated);
+    const models = rankedModels(aggregateModels(evaluated));
     const colors = assignColors(models.map((model) => ({ modelKey: model.modelKey, requests: model.totals.requestCount() })));
     const identities = isTimeOnly(filter)
       ? identitiesOf(evaluated.map((entry) => entry.group))
@@ -145,8 +140,6 @@ export class UsageAnalyticsService {
       range: { preset: range.preset, from: range.from, to: range.to },
       granularity,
       allowedGranularities: allowed,
-      displayCurrency: query.displayCurrency,
-      currencies: currenciesOf(this.repository.currencies(owner)),
       summary: {
         requests: totals.requestCount(),
         results: totals.resultCounts(),
@@ -161,7 +154,7 @@ export class UsageAnalyticsService {
         coverage: totals.coverage(),
         simulated: query.simulate === "1" ? simulate(evaluated, this.repository.currentPricing(owner), context) : null,
       },
-      series: this.series(range, granularity, evaluated, colors, context.currency),
+      series: this.series(range, granularity, evaluated, colors),
       models: modelDtos(models, colors, directory),
       options: optionsDto(identities, directory),
     };
@@ -172,7 +165,7 @@ export class UsageAnalyticsService {
     const scope: UsageScope = { ...filterScope(owner, query), ...timeBounds(query, this.now()) };
     const page = this.repository.activityKeys(scope, { limit: query.pageSize, offset: (query.page - 1) * query.pageSize });
     const rows = this.repository.activityGroups(scope, page.items);
-    const context: PricingContext = { currency: query.displayCurrency, reader: new SnapshotReader() };
+    const context: PricingContext = { reader: new SnapshotReader() };
     const directory = this.directory(owner, rows);
     const titles = this.repository.contentTitles(owner, contentIdsOf(rows));
     return { items: activityDtos(page.items, rows, titles, context, directory), total: page.total, page: query.page, pageSize: query.pageSize };
@@ -190,7 +183,7 @@ export class UsageAnalyticsService {
     if (rows.length === 0) {
       invalidFilter("group");
     }
-    const context: PricingContext = { currency: query.displayCurrency, reader: new SnapshotReader() };
+    const context: PricingContext = { reader: new SnapshotReader() };
     return { items: callDtos(rows, context, this.directory(owner, rows)) };
   }
 
@@ -230,7 +223,6 @@ export class UsageAnalyticsService {
     granularity: UsageGranularity,
     evaluated: ReadonlyArray<EvaluatedGroup<UsageBucketRow>>,
     colors: ReturnType<typeof assignColors>,
-    currency: PriceCurrency,
   ): UsageSummaryResponse["series"] {
     const buckets = bucketsOf(granularity, range);
     const indexOf = new Map(buckets.map((bucket, index) => [bucket.start, index]));
@@ -238,6 +230,6 @@ export class UsageAnalyticsService {
       const bucketIndex = indexOf.get(entry.group.bucketStart);
       return bucketIndex === undefined ? [] : [{ ...entry, bucketIndex }];
     });
-    return buildSeries(buckets, groups, colors, currency);
+    return buildSeries(buckets, groups, colors);
   }
 }

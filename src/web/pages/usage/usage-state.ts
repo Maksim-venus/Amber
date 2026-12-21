@@ -16,18 +16,22 @@ import { PRICE_CURRENCIES, type PriceCurrency } from "../../../shared/model-pric
 import type { ListPageSize } from "../../../shared/list-pagination.ts";
 import { useStoredValue } from "../../use-stored-value.ts";
 
-/** Local UI preference: the currency the page last showed amounts in. */
+/** Local UI preference: the currency the cost trend was last drawn in. */
 export const USAGE_CURRENCY_STORAGE_KEY = "amber.usage.currency";
 
 export const USAGE_RANGE_DEFAULT: UsageRange = "7d";
 export const USAGE_METRIC_DEFAULT: UsageMetric = "cost";
-/** Shown when nothing says otherwise; also the display currency of a history that has both. */
+/** The cost trend's currency when nothing says otherwise and both currencies have data. */
 export const USAGE_CURRENCY_FALLBACK: PriceCurrency = "CNY";
 
 export const USAGE_VIEWS = ["trend", "models"] as const;
 export type UsageView = (typeof USAGE_VIEWS)[number];
 
-/** Everything the page remembers in the address bar; `currency` stays unset until it is chosen or resolved. */
+/**
+ * Everything the page remembers in the address bar. `currency` is the one the cost trend is drawn
+ * in (one axis cannot carry two currencies); every other amount on the page is shown in its own
+ * currency whatever it says. It stays unset until the user picks one.
+ */
 export interface UsageState {
   range: UsageRange;
   from?: number;
@@ -157,30 +161,31 @@ export function patchUsageSearch(search: URLSearchParams, patch: UsagePatch): UR
   return next;
 }
 
-/** Single currency in the owner's history, else the fallback. */
-export function defaultUsageCurrency(currencies: readonly PriceCurrency[]): PriceCurrency {
-  return currencies.length === 1 && currencies[0] !== undefined ? currencies[0] : USAGE_CURRENCY_FALLBACK;
+/**
+ * The currency the cost trend is drawn in: the preferred one when it has data, else the one that
+ * has, else the preferred one (or the fallback) over an empty chart. Falling back never rewrites
+ * the preference, so the user's choice returns once its currency has data again.
+ */
+export function chartCurrency(preferred: PriceCurrency | undefined, withData: readonly PriceCurrency[]): PriceCurrency {
+  if (preferred !== undefined && withData.includes(preferred)) return preferred;
+  if (withData.length === 1 && withData[0] !== undefined) return withData[0];
+  return preferred ?? USAGE_CURRENCY_FALLBACK;
 }
 
 export interface UsageStateHandle {
   state: UsageState;
-  /** The currency to ask for: the chosen one, else the remembered one, else the fallback until the history says better. */
-  currency: PriceCurrency;
-  /** Whether the user (or an earlier visit) fixed the currency; if not, the history decides once it is known. */
-  currencyChosen: boolean;
-  /** The currency of an earlier visit, kept as a local preference. */
-  remembered: PriceCurrency | undefined;
+  /** The cost trend's preferred currency: the address's, else the one remembered from an earlier visit. */
+  preferredCurrency: PriceCurrency | undefined;
   patch(patch: UsagePatch, options?: { replace?: boolean }): void;
-  /** Fixes the currency in the address and as the remembered preference. */
-  chooseCurrency(currency: PriceCurrency, options?: { replace?: boolean }): void;
+  /** Fixes the cost trend's currency in the address and as the remembered preference. */
+  chooseCurrency(currency: PriceCurrency): void;
 }
 
 export function useUsageState(): UsageStateHandle {
   const [search, setSearch] = useSearchParams();
   const [stored, setStored] = useStoredValue(USAGE_CURRENCY_STORAGE_KEY);
   const state = useMemo(() => parseUsageState(search), [search]);
-  const rememberedCurrency = PRICE_CURRENCIES.find((currency) => currency === stored);
-  const currency = state.currency ?? rememberedCurrency;
+  const remembered = PRICE_CURRENCIES.find((currency) => currency === stored);
 
   const patch = useCallback(
     (change: UsagePatch, options: { replace?: boolean } = {}) => {
@@ -189,13 +194,13 @@ export function useUsageState(): UsageStateHandle {
     [setSearch],
   );
   const chooseCurrency = useCallback(
-    (next: PriceCurrency, options: { replace?: boolean } = {}) => {
+    (next: PriceCurrency) => {
       setStored(next);
-      setSearch((previous) => patchUsageSearch(previous, { currency: next }), { replace: options.replace === true });
+      setSearch((previous) => patchUsageSearch(previous, { currency: next }));
     },
     [setSearch, setStored],
   );
-  return { state, currency: currency ?? USAGE_CURRENCY_FALLBACK, currencyChosen: currency !== undefined, remembered: rememberedCurrency, patch, chooseCurrency };
+  return { state, preferredCurrency: state.currency ?? remembered, patch, chooseCurrency };
 }
 
 // Queries ---------------------------------------------------------------------------------------
@@ -212,10 +217,9 @@ function filterOf(state: UsageState): FilterFields {
   };
 }
 
-export function summaryQueryOf(state: UsageState, currency: PriceCurrency): UsageSummaryQuery {
+export function summaryQueryOf(state: UsageState): UsageSummaryQuery {
   return {
     ...filterOf(state),
-    displayCurrency: currency,
     ...(state.granularity === undefined ? {} : { granularity: state.granularity }),
     ...(state.simulate ? { simulate: "1" as const } : {}),
   };
@@ -223,29 +227,28 @@ export function summaryQueryOf(state: UsageState, currency: PriceCurrency): Usag
 
 /**
  * The heat map's own read: a fixed window of whole Beijing days, by day, under the page's
- * credential and model filters and display currency. It ignores the time range, the bucket size
- * and the simulation, so changing those never reloads the map.
+ * credential and model filters. It ignores the time range, the bucket size, the simulation and
+ * the trend's currency, so changing those never reloads the map.
  */
-export function heatmapQueryOf(state: UsageState, currency: PriceCurrency, window: { from: number; to: number }): UsageSummaryQuery {
+export function heatmapQueryOf(state: UsageState, window: { from: number; to: number }): UsageSummaryQuery {
   const { profileKey, credentialVersion, modelKey } = filterOf(state);
   return {
     range: "custom",
     from: window.from,
     to: window.to,
     granularity: "day",
-    displayCurrency: currency,
     ...(profileKey === undefined ? {} : { profileKey }),
     ...(credentialVersion === undefined ? {} : { credentialVersion }),
     ...(modelKey === undefined ? {} : { modelKey }),
   };
 }
 
-export function activitiesQueryOf(state: UsageState, currency: PriceCurrency, position: { page: number; pageSize: ListPageSize }): UsageActivitiesQuery {
-  return { ...filterOf(state), displayCurrency: currency, page: position.page, pageSize: position.pageSize };
+export function activitiesQueryOf(state: UsageState, position: { page: number; pageSize: ListPageSize }): UsageActivitiesQuery {
+  return { ...filterOf(state), page: position.page, pageSize: position.pageSize };
 }
 
-export function callsQueryOf(state: UsageState, currency: PriceCurrency, group: string): UsageCallsQuery {
-  return { ...filterOf(state), displayCurrency: currency, group };
+export function callsQueryOf(state: UsageState, group: string): UsageCallsQuery {
+  return { ...filterOf(state), group };
 }
 
 /** Whether any of the three menu filters (credential, model) is set; the range and currency are not filters. */

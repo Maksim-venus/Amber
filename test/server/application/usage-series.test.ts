@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { assignColors, buildSeries, type BucketedGroup } from "../../../src/server/application/usage-series.ts";
 import { USAGE_CHART_SERIES_MAX } from "../../../src/shared/defaults.ts";
-import { USAGE_COLOR_KEYS, USAGE_METRICS, type UsageColorKey, type UsageMetric } from "../../../src/shared/dto/usage-analytics.ts";
+import { USAGE_COLOR_KEYS, USAGE_CURRENCY_ORDER, USAGE_METRICS, type UsageColorKey, type UsageMetric } from "../../../src/shared/dto/usage-analytics.ts";
+import type { PriceCurrency } from "../../../src/shared/model-pricing.ts";
 import type { PricedInput } from "../../../src/server/application/usage-totals.ts";
 
 const SLOTS = USAGE_COLOR_KEYS.filter((key) => key !== "other");
@@ -89,14 +90,27 @@ function entry(modelKey: string, bucketIndex: number, fields: Partial<PricedInpu
   return { group: group(modality, fields), pricing: { kind: "no_snapshot" }, modelKey, bucketIndex };
 }
 
-function seriesOf(groups: BucketedGroup[], colors: Map<string, UsageColorKey>, metric: UsageMetric = "requests") {
-  const all = buildSeries(BUCKETS, groups, colors, "CNY");
-  return all.find((candidate) => candidate.metric === metric)!;
+/** The series of `metric`; for cost, the one in `currency`. */
+function seriesOf(groups: BucketedGroup[], colors: Map<string, UsageColorKey>, metric: UsageMetric = "requests", currency: PriceCurrency = "CNY") {
+  const all = buildSeries(BUCKETS, groups, colors);
+  return all.find((candidate) => candidate.metric === metric && (metric !== "cost" || candidate.currency === currency))!;
 }
 
 describe("series of a metric", () => {
-  it("has one entry per metric", () => {
-    expect(buildSeries(BUCKETS, [], new Map(), "CNY").map((series) => series.metric)).toEqual([...USAGE_METRICS]);
+  it("has one entry per metric except cost, which has one per currency, dollars first", () => {
+    const all = buildSeries(BUCKETS, [], new Map());
+    expect(all.map((series) => [series.metric, series.currency])).toEqual(
+      USAGE_METRICS.flatMap((metric): Array<[UsageMetric, PriceCurrency | null]> =>
+        metric === "cost" ? USAGE_CURRENCY_ORDER.map((currency) => [metric, currency]) : [[metric, null]],
+      ),
+    );
+    expect(all.filter((series) => series.metric === "cost").map((series) => series.currency)).toEqual(["USD", "CNY"]);
+  });
+
+  it("keeps a cost series with all-zero buckets when its currency counted nothing", () => {
+    const cost = seriesOf([], new Map(), "cost", "USD");
+    expect(cost.series).toEqual([]);
+    expect(cost.buckets).toEqual(BUCKETS.map((bucket) => ({ ...bucket, values: [], total: "0" })));
   });
 
   it("covers every bucket, empty ones included, with a total", () => {
@@ -171,9 +185,16 @@ describe("series of a metric", () => {
     expect(series.buckets[0]).toMatchObject({ values: ["0.66666667", "0.33333333"], total: "1" });
   });
 
-  it("counts only costs in the display currency", () => {
-    const colors = new Map<string, UsageColorKey>([["a", "series-0"]]);
-    const usd: BucketedGroup = { group: group("llm"), pricing: { kind: "counted", currency: "USD", cost: 10n ** 10n * 18_000_000n }, modelKey: "a", bucketIndex: 0 };
-    expect(seriesOf([usd], colors, "cost").series).toEqual([]);
+  it("puts each cost in the series of its own currency and never adds currencies together", () => {
+    const colors = new Map<string, UsageColorKey>([["a", "series-0"], ["b", "series-1"]]);
+    const unit = 10n ** 10n * 18_000_000n;
+    const usd: BucketedGroup = { group: group("llm"), pricing: { kind: "counted", currency: "USD", cost: 3n * unit }, modelKey: "a", bucketIndex: 0 };
+    const cny: BucketedGroup = { group: group("llm"), pricing: { kind: "counted", currency: "CNY", cost: 2n * unit }, modelKey: "b", bucketIndex: 0 };
+    const inUsd = seriesOf([usd, cny], colors, "cost", "USD");
+    const inCny = seriesOf([usd, cny], colors, "cost", "CNY");
+    expect(inUsd.series.map((entry) => entry.key)).toEqual(["a"]);
+    expect(inUsd.buckets[0]).toMatchObject({ values: ["3"], total: "3" });
+    expect(inCny.series.map((entry) => entry.key)).toEqual(["b"]);
+    expect(inCny.buckets[0]).toMatchObject({ values: ["2"], total: "2" });
   });
 });

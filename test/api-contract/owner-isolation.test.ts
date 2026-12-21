@@ -66,7 +66,7 @@ const owned = (requests: Entry & { kind: "owned" } extends infer E ? (E extends 
 const get = (url: string): StackRequest => ({ method: "GET", url });
 
 /** The range every usage request of the matrix asks for: the whole history. */
-const USAGE_QUERY = "range=all&displayCurrency=CNY";
+const USAGE_QUERY = "range=all";
 
 /** An opaque usage key as the server builds it: base64url of the JSON parts. */
 const usageKey = (parts: readonly string[]): string => Buffer.from(JSON.stringify(parts), "utf8").toString("base64url");
@@ -751,7 +751,7 @@ describe("usage analytics of user A and user B", () => {
 
   it("shows B an empty history, whatever filter or group key names A's resources", async () => {
     const summary = await stack.send(get(`/api/usage/summary?${USAGE_QUERY}`), bobCookie);
-    expect(summary.json()).toMatchObject({ summary: { requests: 0 }, models: [], options: { profiles: [], models: [] }, currencies: [] });
+    expect(summary.json()).toMatchObject({ summary: { requests: 0, cost: { amounts: [], counted: 0 } }, models: [], options: { profiles: [], models: [] } });
     const activities = await stack.send(get(`/api/usage/activities?${USAGE_QUERY}`), bobCookie);
     expect(activities.json()).toMatchObject({ items: [], total: 0 });
     expect((await stack.send(get("/api/usage/cache-observed"), bobCookie)).json()).toEqual({ models: [] });
@@ -769,9 +769,9 @@ describe("usage analytics of user A and user B", () => {
       const calls = (await stack.send(get(`/api/usage/calls?${USAGE_QUERY}&group=${item.group}`), alice)).json() as { items: unknown[] };
       expect(calls.items).toHaveLength(item.requests);
     }
-    const summary = (await stack.send(get(`/api/usage/summary?${USAGE_QUERY}`), alice)).json() as { summary: { requests: number }; currencies: string[] };
+    const summary = (await stack.send(get(`/api/usage/summary?${USAGE_QUERY}`), alice)).json() as { summary: { requests: number; cost: { amounts: Array<{ currency: string }> } } };
     expect(summary.summary.requests).toBe(3);
-    expect(summary.currencies).toEqual(["CNY"]);
+    expect(summary.summary.cost.amounts.map((money) => money.currency)).toEqual(["CNY"]);
     const observed = (await stack.send(get("/api/usage/cache-observed"), alice)).json() as { models: unknown[] };
     expect(observed.models).toHaveLength(1);
   });

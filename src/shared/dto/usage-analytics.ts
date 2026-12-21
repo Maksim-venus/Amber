@@ -143,6 +143,12 @@ const keySchema = z.string().min(1);
 const requestCountSchema = z.number().int().nonnegative();
 const msSchema = z.number().int().nonnegative();
 const currencySchema = z.enum(PRICE_CURRENCIES);
+
+/**
+ * The order every per-currency list follows (cost amounts, simulated amounts, cost series):
+ * amounts in different currencies are never converted or added, only listed side by side.
+ */
+export const USAGE_CURRENCY_ORDER = ["USD", "CNY"] as const satisfies readonly (typeof PRICE_CURRENCIES)[number][];
 const colorKeySchema = z.enum(USAGE_COLOR_KEYS);
 const resultSchema = z.enum(USAGE_RESULTS);
 const reasonSchema = z.enum(USAGE_UNPRICED_REASONS);
@@ -203,7 +209,7 @@ function checkUsageFilter(filter: UsageFilterFields, ctx: z.core.$RefinementCtx)
   }
 }
 
-/** The filter every usage analysis shares; it never includes the display currency. */
+/** The filter every usage analysis shares. */
 export const usageFilterQuerySchema = z.object(usageFilterShape).strict().superRefine(checkUsageFilter);
 export type UsageFilterQuery = z.infer<typeof usageFilterQuerySchema>;
 
@@ -212,7 +218,6 @@ export const usageSummaryQuerySchema = z
   .object({
     ...usageFilterShape,
     granularity: granularitySchema.exactOptional(),
-    displayCurrency: currencySchema,
     simulate: z.enum(["0", "1"]).exactOptional(),
   })
   .strict()
@@ -229,7 +234,6 @@ const pageSizeSchema = z.coerce
 export const usageActivitiesQuerySchema = z
   .object({
     ...usageFilterShape,
-    displayCurrency: currencySchema,
     page: z.coerce.number().int().min(1).default(1),
     pageSize: pageSizeSchema,
   })
@@ -241,7 +245,6 @@ export type UsageActivitiesQuery = z.infer<typeof usageActivitiesQuerySchema>;
 export const usageCallsQuerySchema = z
   .object({
     ...usageFilterShape,
-    displayCurrency: currencySchema,
     group: keySchema,
   })
   .strict()
@@ -287,16 +290,17 @@ export const usageModalityUsageSchema = z
 export type UsageModalityUsage = z.infer<typeof usageModalityUsageSchema>;
 
 /**
- * The estimated cost of an aggregate in the display currency. `inCurrency` counts the
- * requests priced in that currency, counted or not; `topReason` is the commonest reason
- * among those that were left out, or `no_snapshot` when only unknown-currency requests exist.
+ * The estimated cost of an aggregate, summed per currency and never converted. `amounts` has
+ * one entry per currency with at least one counted request, in `USAGE_CURRENCY_ORDER`, and is
+ * empty when nothing was counted. `withCurrency` counts the requests that carry a price
+ * snapshot, counted or not (one whose currency can no longer be read included); `topReason` is the commonest reason among those that were left
+ * out, or `no_snapshot` when only unknown-currency requests exist.
  */
 export const usageCostCellSchema = z
   .object({
-    amount: moneySchema.nullable(),
+    amounts: z.array(moneySchema),
     counted: requestCountSchema,
-    inCurrency: requestCountSchema,
-    otherCurrency: requestCountSchema,
+    withCurrency: requestCountSchema,
     unknownCurrency: requestCountSchema,
     topReason: reasonSchema.nullable(),
   })
@@ -308,6 +312,8 @@ const coverageSchema = z.object({ counted: countStringSchema, total: countString
 const seriesSchema = z
   .object({
     metric: z.enum(USAGE_METRICS),
+    /** The currency of a cost entry; `null` for every other metric. */
+    currency: currencySchema.nullable(),
     series: z.array(
       z
         .object({
@@ -373,9 +379,6 @@ export const usageSummaryResponseSchema = z
     range: z.object({ preset: z.enum(USAGE_RANGES), from: msSchema.nullable(), to: msSchema }).strict(),
     granularity: granularitySchema,
     allowedGranularities: z.array(granularitySchema),
-    displayCurrency: currencySchema,
-    /** Currencies seen in any of the owner's snapshots, over all time and unfiltered; decides the default display currency. */
-    currencies: z.array(currencySchema),
     summary: z
       .object({
         requests: requestCountSchema,
@@ -400,10 +403,14 @@ export const usageSummaryResponseSchema = z
       .object({
         unpriced: z.array(z.object({ reason: reasonSchema, requests: requestCountSchema, modelKeys: z.array(z.string()) }).strict()),
         coverage: z.object({ llmTokens: coverageSchema, asrTokens: coverageSchema, audioMs: coverageSchema }).strict(),
-        simulated: z.object({ cost: moneySchema, requests: requestCountSchema, unavailable: requestCountSchema }).strict().nullable(),
+        /** `amounts` follows the cost cell's rules: per currency, in `USAGE_CURRENCY_ORDER`, empty when nothing could be simulated. */
+        simulated: z.object({ amounts: z.array(moneySchema), requests: requestCountSchema, unavailable: requestCountSchema }).strict().nullable(),
       })
       .strict(),
-    /** One entry per metric. */
+    /**
+     * One entry per metric, except cost, which always has one entry per currency in
+     * `USAGE_CURRENCY_ORDER` (all-zero buckets when that currency has no counted request).
+     */
     series: z.array(seriesSchema),
     models: z.array(usageModelSchema),
     /** Covers the time range only, ignoring the other filters, so every menu stays switchable. */
@@ -449,7 +456,7 @@ export const usageActivitiesResponseSchema = z
   .strict();
 export type UsageActivitiesResponse = z.infer<typeof usageActivitiesResponseSchema>;
 
-/** One call, with the cost it contributes or why it contributes none. */
+/** One call, with the cost it contributes in its own currency or why it contributes none. */
 export const usageCallSchema = z
   .object({
     id: keySchema,
@@ -468,7 +475,7 @@ export const usageCallSchema = z
     usage: usageModalityUsageSchema,
     cost: z
       .object({
-        status: z.enum(["counted", "other_currency", "not_counted"]),
+        status: z.enum(["counted", "not_counted"]),
         amount: moneySchema.nullable(),
         currency: currencySchema.nullable(),
         reason: reasonSchema.nullable(),

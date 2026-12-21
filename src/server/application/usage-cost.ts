@@ -51,7 +51,7 @@ export type SnapshotReading =
 
 /**
  * What one group of calls contributes to the estimate. `cost` is in `COST_DENOMINATOR` units.
- * A left-out group with an unknown `currency` is unreadable and counts against any display currency.
+ * A left-out group with an unknown `currency` has a snapshot too unreadable to tell its currency.
  */
 export type GroupPricing =
   | { kind: "counted"; currency: PriceCurrency; cost: bigint }

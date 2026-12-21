@@ -33,7 +33,7 @@ const PRICE = {
     { unit: "cached_input_tokens_per_million", amount: "1" },
   ],
 };
-const BASE = "range=30d&displayCurrency=CNY";
+const BASE = "range=30d";
 
 async function setup() {
   const h = createHarness();
@@ -59,7 +59,8 @@ describe("GET /api/usage/summary", () => {
     expect(mine.statusCode).toBe(200);
     const body = usageSummaryResponseSchema.parse(mine.json());
     expect(body.summary.requests).toBe(2);
-    expect(body.summary.cost.amount).toEqual({ currency: "CNY", amount: "3.9999" });
+    expect(body.summary.cost.amounts).toEqual([{ currency: "CNY", amount: "3.9999" }]);
+    expect(body.series.filter((entry) => entry.metric === "cost").map((entry) => entry.currency)).toEqual(["USD", "CNY"]);
     expect(body.costDetail.simulated).toMatchObject({ requests: 0, unavailable: 1 });
     expect(body.models).toHaveLength(2);
     const theirs = await app.inject({ method: "GET", url: `/api/usage/summary?${BASE}`, headers: bob });
@@ -69,15 +70,13 @@ describe("GET /api/usage/summary", () => {
   it("refuses a bad query with 400 and a too-fine granularity with the suggestion", async () => {
     const { app } = await setup();
     for (const query of [
-      "displayCurrency=CNY",
-      "range=30d",
-      "range=yesterday&displayCurrency=CNY",
-      "range=30d&displayCurrency=EUR",
-      "range=custom&displayCurrency=CNY&from=1",
-      "range=30d&displayCurrency=CNY&from=1&to=2",
-      "range=30d&displayCurrency=CNY&credentialVersion=v1",
-      "range=30d&displayCurrency=CNY&profileKey=nope",
-      "range=30d&displayCurrency=CNY&other=1",
+      "",
+      "range=yesterday",
+      "range=custom&from=1",
+      "range=30d&from=1&to=2",
+      "range=30d&credentialVersion=v1",
+      "range=30d&profileKey=nope",
+      "range=30d&other=1",
     ]) {
       const response = await app.inject({ method: "GET", url: `/api/usage/summary?${query}`, headers: auth });
       expect([query, response.statusCode]).toEqual([query, 400]);
@@ -85,6 +84,21 @@ describe("GET /api/usage/summary", () => {
     const tooFine = await app.inject({ method: "GET", url: `/api/usage/summary?${BASE}&granularity=hour`, headers: auth });
     expect(tooFine.statusCode).toBe(400);
     expect(tooFine.json().error).toMatchObject({ class: "invalid_request", details: { suggestedGranularity: "day" } });
+  });
+
+  it("treats a display currency as an unknown field on every analysis route, since each call counts in its own currency", async () => {
+    const { app } = await setup();
+    const listed = await app.inject({ method: "GET", url: `/api/usage/activities?${BASE}`, headers: auth });
+    const group = usageActivitiesResponseSchema.parse(listed.json()).items[0]?.group as string;
+    for (const url of [
+      `/api/usage/summary?${BASE}&displayCurrency=CNY`,
+      `/api/usage/summary?${BASE}&displayCurrency=USD`,
+      `/api/usage/activities?${BASE}&displayCurrency=CNY`,
+      `/api/usage/calls?${BASE}&displayCurrency=CNY&group=${group}`,
+    ]) {
+      const response = await app.inject({ method: "GET", url, headers: auth });
+      expect([url, response.statusCode, response.json().error?.class]).toEqual([url, 400, "invalid_request"]);
+    }
   });
 });
 

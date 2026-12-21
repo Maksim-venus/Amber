@@ -2,14 +2,15 @@ import { Table2 } from "lucide-react";
 import { Tabs } from "radix-ui";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { USAGE_GRANULARITIES, USAGE_METRICS, type UsageGranularity, type UsageMetric, type UsageSummaryResponse } from "../../../shared/dto/usage-analytics.ts";
+import { USAGE_CURRENCY_ORDER, USAGE_GRANULARITIES, USAGE_METRICS, type UsageGranularity, type UsageMetric, type UsageSummaryResponse } from "../../../shared/dto/usage-analytics.ts";
 import type { PriceCurrency } from "../../../shared/model-pricing.ts";
+import { currencySymbol } from "../../format.ts";
 import { Tooltip } from "../../ui/tooltip.tsx";
 import { RadioMenu, SegmentedControl } from "./usage-controls.tsx";
 import { MODEL_SORTS, UsageModelsView, type ModelSort } from "./usage-models-view.tsx";
 import type { CredentialVersionLabels } from "./usage-present.ts";
-import type { UsagePatch, UsageView } from "./usage-state.ts";
-import { UsageTrend, type UsageDrill } from "./usage-trend.tsx";
+import { chartCurrency, type UsagePatch, type UsageView } from "./usage-state.ts";
+import { costCurrenciesWithData, UsageTrend, type UsageDrill } from "./usage-trend.tsx";
 
 const TAB_CLASS = [
   "-mb-px flex h-12 items-center border-b-2 border-transparent px-3 text-sm text-muted outline-none",
@@ -25,7 +26,8 @@ export function UsageAnalysisPanel(props: {
   response: UsageSummaryResponse;
   view: UsageView;
   metric: UsageMetric;
-  currency: PriceCurrency;
+  /** The currency the user last drew the cost trend in, if any; the trend falls back to one that has data. */
+  preferredCurrency: PriceCurrency | undefined;
   modelKey: string | undefined;
   versionLabels: CredentialVersionLabels;
   stale: boolean;
@@ -34,6 +36,7 @@ export function UsageAnalysisPanel(props: {
   onTable: (table: boolean) => void;
   onPatch: (patch: UsagePatch) => void;
   onDrill: (drill: UsageDrill) => void;
+  /** Chooses the cost trend's currency; it is remembered as the preference. */
   onCurrency: (currency: PriceCurrency) => void;
 }) {
   const { t } = useTranslation();
@@ -41,6 +44,10 @@ export function UsageAnalysisPanel(props: {
   const [sort, setSort] = useState<ModelSort>("cost");
   const { response } = props;
   const setModelFilter = (modelKey: string): void => props.onPatch({ modelKey });
+  const withData = costCurrenciesWithData(response);
+  const currency = chartCurrency(props.preferredCurrency, withData);
+  // A choice only when there is one to make: with a single currency (or none) the trend just draws it.
+  const currencySwitch = props.metric === "cost" && withData.length > 1;
 
   return (
     <Tabs.Root
@@ -61,14 +68,26 @@ export function UsageAnalysisPanel(props: {
         <div className="flex flex-wrap items-center gap-2 py-1.5 pr-2" data-testid="usage-analysis-controls">
           {props.view === "trend" ? (
             <>
-              <RadioMenu
-                value={props.metric}
-                options={USAGE_METRICS.map((value) => ({ value, label: t(`usage.metric.${value}`) }))}
-                onChange={(metric) => props.onPatch({ metric })}
-                ariaLabel={t("usage.analysis.metricLabel")}
-                triggerLabel={t(`usage.metric.${props.metric}`)}
-                testId="usage-metric"
-              />
+              {/* The currency belongs to the metric, so the two wrap together and sit closer than the other controls. */}
+              <div className="flex items-center gap-1.5" data-testid="usage-metric-group">
+                <RadioMenu
+                  value={props.metric}
+                  options={USAGE_METRICS.map((value) => ({ value, label: t(`usage.metric.${value}`) }))}
+                  onChange={(metric) => props.onPatch({ metric })}
+                  ariaLabel={t("usage.analysis.metricLabel")}
+                  triggerLabel={t(`usage.metric.${props.metric}`)}
+                  testId="usage-metric"
+                />
+                {currencySwitch ? (
+                  <SegmentedControl<PriceCurrency>
+                    value={currency}
+                    options={USAGE_CURRENCY_ORDER.map((value) => ({ value, label: currencySymbol(value), ariaLabel: t(`usage.currencyNames.${value}`) }))}
+                    onChange={props.onCurrency}
+                    ariaLabel={t("usage.analysis.currencyLabel")}
+                    testId="usage-chart-currency"
+                  />
+                ) : null}
+              </div>
               <SegmentedControl<UsageGranularity>
                 value={response.granularity}
                 options={USAGE_GRANULARITIES.map((value) => {
@@ -108,16 +127,14 @@ export function UsageAnalysisPanel(props: {
         </div>
       </div>
       <Tabs.Content value="trend" className="outline-none">
-        <UsageTrend response={response} metric={props.metric} currency={props.currency} table={table} onDrill={props.onDrill} onModelFilter={setModelFilter} />
+        <UsageTrend response={response} metric={props.metric} currency={currency} table={table} onDrill={props.onDrill} onModelFilter={setModelFilter} />
       </Tabs.Content>
       <Tabs.Content value="models" className="outline-none">
         <UsageModelsView
           models={response.models}
           sort={sort}
-          currency={props.currency}
           selectedModelKey={props.modelKey}
           onSelect={setModelFilter}
-          onCurrency={props.onCurrency}
           versionLabels={props.versionLabels}
         />
       </Tabs.Content>

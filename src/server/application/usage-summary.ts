@@ -4,15 +4,13 @@ import {
   type UsageSummaryResponse,
   type UsageModality,
 } from "../../shared/dto/usage-analytics.ts";
-import type { PriceCurrency } from "../../shared/model-pricing.ts";
 import type { UsageCurrentPricing, UsageGroupRow, UsageIdentityRow } from "../domain/usage-analytics.ts";
 import { modelKeyOf, profileKeyOf, ProfileDirectory } from "./usage-directory.ts";
-import { priceGroup, SnapshotReader, toMoney, type GroupPricing } from "./usage-cost.ts";
-import { UsageTotals, type PricedInput } from "./usage-totals.ts";
+import { priceGroup, SnapshotReader, type GroupPricing } from "./usage-cost.ts";
+import { CurrencySums, UsageTotals, type PricedInput } from "./usage-totals.ts";
 
-/** Everything pricing a group needs: the currency the page shows and a shared snapshot cache. */
+/** Everything pricing a group needs: a snapshot cache shared by the groups of one response. */
 export interface PricingContext {
-  currency: PriceCurrency;
   reader: SnapshotReader;
 }
 
@@ -44,8 +42,8 @@ export function evaluateGroups<G extends PricedInput>(groups: readonly G[], cont
   }));
 }
 
-export function totalsOf(evaluated: readonly EvaluatedGroup[], currency: PriceCurrency): UsageTotals {
-  const totals = new UsageTotals(currency);
+export function totalsOf(evaluated: readonly EvaluatedGroup[]): UsageTotals {
+  const totals = new UsageTotals();
   for (const { group, pricing, modelKey } of evaluated) {
     totals.add(group, pricing, modelKey);
   }
@@ -63,7 +61,7 @@ export interface ModelAggregate {
 }
 
 /** One aggregate per model, folded from the evaluated groups. */
-export function aggregateModels(evaluated: readonly EvaluatedGroup<UsageGroupRow>[], currency: PriceCurrency): Map<string, ModelAggregate> {
+export function aggregateModels(evaluated: readonly EvaluatedGroup<UsageGroupRow>[]): Map<string, ModelAggregate> {
   const models = new Map<string, ModelAggregate>();
   for (const { group, pricing, modelKey } of evaluated) {
     let model = models.get(modelKey);
@@ -73,7 +71,7 @@ export function aggregateModels(evaluated: readonly EvaluatedGroup<UsageGroupRow
         modality: group.modality,
         profileId: group.profileId,
         modelId: group.modelId,
-        totals: new UsageTotals(currency),
+        totals: new UsageTotals(),
         versions: new Map(),
       };
       models.set(modelKey, model);
@@ -165,17 +163,17 @@ function compareModality(a: UsageModality, b: UsageModality): number {
 }
 
 /**
- * What the calls with no price snapshot would cost at the price their model has now. Only a
- * price in the display currency that the call's modality can use is applied, and only to
- * calls whose profile still exists; everything else is counted as unavailable.
+ * What the calls with no price snapshot would cost at the price their model has now, summed
+ * per currency of that price and never converted. Only a price the call's modality can use is
+ * applied, and only to calls whose profile still exists; everything else is counted as unavailable.
  */
 export function simulate(
   evaluated: readonly EvaluatedGroup[],
   currentPricing: readonly UsageCurrentPricing[],
   context: PricingContext,
-): { cost: { currency: PriceCurrency; amount: string }; requests: number; unavailable: number } {
+): NonNullable<UsageSummaryResponse["costDetail"]["simulated"]> {
   const current = new Map(currentPricing.map((entry) => [JSON.stringify([entry.modality, entry.profileId, entry.modelId]), entry.pricingJson]));
-  let cost = 0n;
+  const costs = new CurrencySums();
   let priced = 0n;
   let unavailable = 0n;
   for (const { group, pricing } of evaluated) {
@@ -184,13 +182,13 @@ export function simulate(
     }
     const json = current.get(JSON.stringify([group.modality, group.profileId, group.modelId])) ?? null;
     const reading = context.reader.read(json, group.modality);
-    const simulated = reading.kind === "valid" && reading.currency === context.currency ? priceGroup(group, reading) : undefined;
+    const simulated = reading.kind === "valid" ? priceGroup(group, reading) : undefined;
     if (simulated?.kind === "counted") {
-      cost += simulated.cost;
+      costs.add(simulated.currency, group.requests, simulated.cost);
       priced += group.requests;
     } else {
       unavailable += group.requests;
     }
   }
-  return { cost: toMoney(context.currency, cost), requests: Number(priced), unavailable: Number(unavailable) };
+  return { amounts: costs.amounts(), requests: Number(priced), unavailable: Number(unavailable) };
 }

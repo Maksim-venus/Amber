@@ -60,7 +60,7 @@ export function RadioEntry(props: { value: string; children: ReactNode; indent?:
 export function MenuTrigger(props: {
   children: ReactNode;
   active?: boolean;
-  /** Tighter padding, for containers where three menus share one row. */
+  /** Tighter padding, for narrow containers where the filter menus share one row. */
   compact?: boolean;
   className?: string;
   title?: string;
@@ -125,6 +125,8 @@ export interface SegmentOption<T extends string> {
   /** Not selectable; `hint` says why and is read as the tooltip. */
   disabled?: boolean;
   hint?: string;
+  /** The segment's accessible name, for a label that is only a symbol; it also becomes the tooltip when there is no hint. */
+  ariaLabel?: string;
 }
 
 /**
@@ -178,7 +180,8 @@ export function SegmentedControl<T extends string>(props: {
             aria-checked={selected}
             aria-disabled={disabled || undefined}
             tabIndex={option.value === tabbable ? 0 : -1}
-            title={option.hint}
+            title={option.hint ?? option.ariaLabel}
+            {...(option.ariaLabel === undefined ? {} : { "aria-label": option.ariaLabel })}
             onClick={() => (disabled ? undefined : props.onChange(option.value))}
             className={`h-7 whitespace-nowrap rounded px-2.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-accent ${
               selected ? "bg-surface text-ink ring-1 ring-line" : disabled ? "cursor-not-allowed text-muted opacity-50" : "text-muted hover:text-ink"

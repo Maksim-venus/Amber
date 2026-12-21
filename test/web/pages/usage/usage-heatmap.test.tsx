@@ -2,8 +2,8 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import i18next from "i18next";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { UsageSummaryResponse } from "../../../../src/shared/dto/usage-analytics.ts";
-import { heatmapDayText, UsageHeatmap, type UsageHeatmapProps } from "../../../../src/web/pages/usage/usage-heatmap.tsx";
-import { heatmapWindow } from "../../../../src/web/pages/usage/usage-heatmap-scale.ts";
+import { heatmapDays, heatmapDayText, UsageHeatmap, type UsageHeatmapProps } from "../../../../src/web/pages/usage/usage-heatmap.tsx";
+import { beijingIsoDate, heatmapWindow } from "../../../../src/web/pages/usage/usage-heatmap-scale.ts";
 import { beijing, SCENARIO_NOW } from "../../../fixtures/usage/builders.ts";
 import { summaryResponse } from "../../../fixtures/usage/engine.ts";
 import { SCENARIOS, type ScenarioId } from "../../../fixtures/usage/scenarios.ts";
@@ -12,7 +12,7 @@ import { renderApp } from "../../../fixtures/web/render.tsx";
 const WINDOW = heatmapWindow(SCENARIO_NOW);
 
 function responseOf(scenario: ScenarioId): UsageSummaryResponse {
-  return summaryResponse(SCENARIOS[scenario](), { range: "custom", from: WINDOW.from, to: WINDOW.to, granularity: "day", displayCurrency: "CNY" });
+  return summaryResponse(SCENARIOS[scenario](), { range: "custom", from: WINDOW.from, to: WINDOW.to, granularity: "day" });
 }
 
 function mount(overrides: Partial<UsageHeatmapProps> = {}) {
@@ -24,7 +24,6 @@ function mount(overrides: Partial<UsageHeatmapProps> = {}) {
     pending: false,
     failed: false,
     stale: false,
-    currency: "CNY",
     selectedDay: undefined,
     onRetry,
     onOpenDay,
@@ -107,12 +106,22 @@ describe("the tooltip of a day", () => {
   it("writes the date and only what is known and not zero", () => {
     const t = i18next.t.bind(i18next);
     const start = beijing(2026, 11, 6);
-    expect(heatmapDayText(start, { requests: 8, llmTokens: "41234", audioMs: "180000", cost: "0.12" }, "CNY", t)).toBe(
+    expect(heatmapDayText(start, { requests: 8, llmTokens: "41234", audioMs: "180000", cost: [{ currency: "CNY", amount: "0.12" }] }, t)).toBe(
       "2026 年 11 月 6 日 周五 · 8 次调用 · LLM 4.1 万 tokens · 音频 3 分钟 · 已计价部分 ¥0.12",
     );
-    expect(heatmapDayText(start, { requests: 2, llmTokens: "0", audioMs: "180000", cost: "0" }, "CNY", t)).toBe("2026 年 11 月 6 日 周五 · 2 次调用 · 音频 3 分钟");
-    expect(heatmapDayText(start, { requests: 0, llmTokens: "0", audioMs: "0", cost: "0" }, "USD", t)).toBe("2026 年 11 月 6 日 周五 · 没有调用");
-    expect(heatmapDayText(start, undefined, "CNY", t)).toBe("2026 年 11 月 6 日 周五");
+    expect(heatmapDayText(start, { requests: 2, llmTokens: "0", audioMs: "180000", cost: [] }, t)).toBe("2026 年 11 月 6 日 周五 · 2 次调用 · 音频 3 分钟");
+    expect(heatmapDayText(start, { requests: 0, llmTokens: "0", audioMs: "0", cost: [] }, t)).toBe("2026 年 11 月 6 日 周五 · 没有调用");
+    expect(heatmapDayText(start, undefined, t)).toBe("2026 年 11 月 6 日 周五");
+  });
+
+  it("names each currency's amount apart, dollars first, never converted", () => {
+    const t = i18next.t.bind(i18next);
+    const start = beijing(2026, 11, 6);
+    const cost = [
+      { currency: "USD" as const, amount: "0.5" },
+      { currency: "CNY" as const, amount: "0.11" },
+    ];
+    expect(heatmapDayText(start, { requests: 3, llmTokens: "0", audioMs: "0", cost }, t)).toBe("2026 年 11 月 6 日 周五 · 3 次调用 · 已计价部分 $0.50 + ¥0.11");
   });
 
   it("opens on hover with the day's numbers, leaving out what the day did not have", async () => {
@@ -138,6 +147,47 @@ describe("the tooltip of a day", () => {
     const name = today.getAttribute("aria-label") ?? "";
     expect(name.startsWith("2026 年 11 月 6 日 周五 · ")).toBe(true);
     expect(name).toContain("已计价部分 ¥");
+  });
+});
+
+/** The year scenario with one day's cost moved into both currencies, every other day's left in yuan. */
+function dualDay(): { response: UsageSummaryResponse; start: number } {
+  const base = responseOf("year");
+  const requests = base.series.find((block) => block.metric === "requests");
+  const start = requests?.buckets.find((bucket) => bucket.total !== "0")?.start;
+  if (start === undefined) throw new Error("the year scenario has no day with calls");
+  const series = base.series.map((block) => {
+    if (block.metric !== "cost") return block;
+    const amount = block.currency === "USD" ? "0.5" : "0.11";
+    return { ...block, buckets: block.buckets.map((bucket) => (bucket.start === start ? { ...bucket, total: amount } : block.currency === "USD" ? { ...bucket, total: "0" } : bucket)) };
+  });
+  return { response: { ...base, series }, start };
+}
+
+describe("the cost of a day", () => {
+  it("lists every currency the day has an amount in, in the page's order, and none for a currency without", () => {
+    const { response, start } = dualDay();
+    const days = heatmapDays(response);
+    expect(days.get(start)?.cost).toEqual([
+      { currency: "USD", amount: "0.5" },
+      { currency: "CNY", amount: "0.11" },
+    ]);
+    for (const [day, stats] of days) {
+      if (day !== start) expect(stats.cost.every((money) => money.currency === "CNY" && money.amount !== "0")).toBe(true);
+    }
+  });
+
+  it("shows both amounts in the card, the separator muted, and no amount split across lines", async () => {
+    const { response, start } = dualDay();
+    mount({ response });
+    fireEvent.pointerOver(cellOf(beijingIsoDate(start)));
+    const text = await tooltipText();
+    expect(text).toContain("已计价费用$0.50 + ¥0.11");
+    const money = within(screen.getByTestId("usage-heatmap-card")).getByTestId("usage-money");
+    const [dollars, yuan] = [...money.querySelectorAll("[data-currency]")];
+    expect(dollars?.className).toContain("whitespace-nowrap");
+    expect(yuan?.firstElementChild?.className).toContain("text-muted");
+    expect(cellOf(beijingIsoDate(start)).getAttribute("aria-label")).toContain("已计价部分 $0.50 + ¥0.11");
   });
 });
 

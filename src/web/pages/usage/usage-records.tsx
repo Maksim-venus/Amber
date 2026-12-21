@@ -4,7 +4,6 @@ import { Fragment, useState, type FocusEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import type { UsageActivity, UsageCall } from "../../../shared/dto/usage-analytics.ts";
-import type { PriceCurrency } from "../../../shared/model-pricing.ts";
 import { useUsageCalls } from "../../api/queries.ts";
 import { formatBeijingMonthDay, formatBeijingTime, formatBeijingTimeSeconds, formatCount } from "../../format.ts";
 import { EmptyState, Skeleton } from "../../ui/feedback.tsx";
@@ -170,8 +169,6 @@ function ActivityRow(props: {
   activity: UsageActivity;
   expanded: boolean;
   onToggle: () => void;
-  currency: PriceCurrency;
-  onCurrency: (currency: PriceCurrency) => void;
   panelId: string;
   narrow: boolean;
   deletedModels: ReadonlySet<string>;
@@ -282,7 +279,7 @@ function ActivityRow(props: {
         </>
       )}
       <td className={`${CELL} pr-3 text-right`}>
-        <CostCell view={costView(activity.cost, props.currency)} currency={props.currency} onCurrency={props.onCurrency} />
+        <CostCell view={costView(activity.cost)} />
       </td>
     </tr>
   );
@@ -319,15 +316,13 @@ function PlaceholderRow(props: { id: string; narrow: boolean; children: ReactNod
 function CallRows(props: {
   activity: UsageActivity;
   state: UsageState;
-  currency: PriceCurrency;
-  onCurrency: (currency: PriceCurrency) => void;
   panelId: string;
   narrow: boolean;
   deletedModels: ReadonlySet<string>;
   versionLabels: CredentialVersionLabels;
 }) {
   const { t } = useTranslation();
-  const calls = useUsageCalls(callsQueryOf(props.state, props.currency, props.activity.group));
+  const calls = useUsageCalls(callsQueryOf(props.state, props.activity.group));
   if (calls.isPending) {
     return (
       <PlaceholderRow id={props.panelId} narrow={props.narrow} testId="usage-calls-loading">
@@ -351,8 +346,6 @@ function CallRows(props: {
         <CallRow
           key={call.id}
           call={call}
-          currency={props.currency}
-          onCurrency={props.onCurrency}
           panelId={index === 0 ? props.panelId : undefined}
           narrow={props.narrow}
           deleted={props.deletedModels.has(call.modelKey)}
@@ -369,8 +362,6 @@ function CallRows(props: {
  */
 function CallRow(props: {
   call: UsageCall;
-  currency: PriceCurrency;
-  onCurrency: (currency: PriceCurrency) => void;
   panelId: string | undefined;
   narrow: boolean;
   deleted: boolean;
@@ -430,7 +421,7 @@ function CallRow(props: {
         </>
       )}
       <td className={`${CELL} pr-3 text-right`}>
-        <CostCell view={callCostView(call.cost, props.currency)} currency={props.currency} onCurrency={props.onCurrency} />
+        <CostCell view={callCostView(call.cost)} />
       </td>
     </tr>
   );
@@ -463,8 +454,6 @@ export function UsageRecords(props: {
   error: boolean;
   onRetry: () => void;
   state: UsageState;
-  currency: PriceCurrency;
-  onCurrency: (currency: PriceCurrency) => void;
   /** Keys of the models whose profile is deleted; activities and calls carry no such flag of their own. */
   deletedModels: ReadonlySet<string>;
   versionLabels: CredentialVersionLabels;
@@ -516,8 +505,6 @@ export function UsageRecords(props: {
                       activity={activity}
                       expanded={open}
                       onToggle={() => toggle(activity.group)}
-                      currency={props.currency}
-                      onCurrency={props.onCurrency}
                       panelId={panelId}
                       narrow={narrow}
                       deletedModels={props.deletedModels}
@@ -526,8 +513,6 @@ export function UsageRecords(props: {
                       <CallRows
                         activity={activity}
                         state={props.state}
-                        currency={props.currency}
-                        onCurrency={props.onCurrency}
                         panelId={panelId}
                         narrow={narrow}
                         deletedModels={props.deletedModels}

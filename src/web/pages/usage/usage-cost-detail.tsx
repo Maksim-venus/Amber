@@ -6,9 +6,10 @@ import {
   type UsageSummaryResponse,
   type UsageUnpricedGroup,
 } from "../../../shared/dto/usage-analytics.ts";
-import { formatCompactCount, formatCount, formatMoney } from "../../format.ts";
+import { formatCompactCount, formatCount } from "../../format.ts";
 import { NOTE_TEXT_CLASS, TEXT_ACTION_CLASS } from "../../ui/notice.tsx";
 import { Switch } from "../../ui/switch.tsx";
+import { MoneyList } from "./usage-money.tsx";
 import { audioText } from "./usage-present.ts";
 
 const GROUPS: readonly UsageUnpricedGroup[] = ["price", "usage", "history"];
@@ -95,7 +96,9 @@ export function UsageCostDetail(props: {
             ) : (
               <>
                 <p className="text-xs text-muted">{t("usage.detail.simulatedLabel")}</p>
-                <p className="text-lg font-semibold tabular-nums">{formatMoney(simulated.cost)}</p>
+                <p className="text-lg font-semibold tabular-nums" data-testid="usage-simulated-amount">
+                  {simulated.amounts.length === 0 ? "—" : <MoneyList amounts={simulated.amounts} />}
+                </p>
                 <p className="text-xs text-muted">
                   {t("usage.detail.simulatedCoverage", { n: formatCount(simulated.requests) })}
                   {simulated.unavailable > 0 ? ` · ${t("usage.detail.simulatedUnavailable", { n: formatCount(simulated.unavailable) })}` : ""}

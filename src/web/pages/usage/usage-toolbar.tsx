@@ -2,9 +2,7 @@ import type { TFunction } from "i18next";
 import { DropdownMenu } from "radix-ui";
 import { useTranslation } from "react-i18next";
 import { decodeModelKey, type UsageRange, type UsageSummaryResponse } from "../../../shared/dto/usage-analytics.ts";
-import { PRICE_CURRENCIES, type PriceCurrency } from "../../../shared/model-pricing.ts";
 import { MENU_CONTENT_CLASS } from "../../ui/context-menu.tsx";
-import { currencySymbol } from "../../format.ts";
 import { TextAction } from "../../ui/notice.tsx";
 import { MENU_SCROLL_CLASS, MenuLabel, MenuTrigger, RadioEntry, SegmentedControl } from "./usage-controls.tsx";
 import { useNarrowLayout } from "./usage-layout.tsx";
@@ -37,18 +35,16 @@ function triggerWidth(narrow: boolean, filtered: boolean, maxWidth: string): str
 }
 
 /**
- * The toolbar's left group: credential, model and currency. Menus list what the time range
+ * The toolbar's left group: credential and model. Menus list what the time range
  * holds, whatever the other filters say, so a filter can always be switched or cleared.
  */
 export function UsageToolbar(props: {
   state: UsageState;
-  currency: PriceCurrency;
   options: Options | undefined;
   /** Names of the credential versions, shared with the rows so a version reads the same everywhere. */
   versionLabels: CredentialVersionLabels;
   now: number;
   onPatch: (patch: UsagePatch) => void;
-  onCurrency: (currency: PriceCurrency) => void;
 }) {
   const { t } = useTranslation();
   const narrow = useNarrowLayout();
@@ -71,7 +67,6 @@ export function UsageToolbar(props: {
         compact={narrow}
       />
       <ModelMenu state={state} options={props.options} onPatch={props.onPatch} className={triggerWidth(narrow, state.modelKey !== undefined, "max-w-[260px]")} compact={narrow} />
-      <CurrencyMenu currency={props.currency} onChange={props.onCurrency} compact={narrow} />
       {filtered && !narrow ? clear : null}
     </div>
   );
@@ -224,28 +219,6 @@ function ModelMenu(props: { state: UsageState; options: Options | undefined; onP
                     </RadioEntry>
                   ))}
               </div>
-            ))}
-          </DropdownMenu.RadioGroup>
-        </DropdownMenu.Content>
-      </DropdownMenu.Portal>
-    </DropdownMenu.Root>
-  );
-}
-
-function CurrencyMenu(props: { currency: PriceCurrency; onChange: (currency: PriceCurrency) => void; compact: boolean }) {
-  const { t } = useTranslation();
-  return (
-    <DropdownMenu.Root>
-      <MenuTrigger compact={props.compact} ariaLabel={t("usage.toolbar.currencyMenu")} className="shrink-0" testId="usage-currency">
-        {`${currencySymbol(props.currency)} ${t(`usage.currencyNames.${props.currency}`)}`}
-      </MenuTrigger>
-      <DropdownMenu.Portal>
-        <DropdownMenu.Content align="start" sideOffset={4} className={MENU_CONTENT_CLASS} aria-label={t("usage.toolbar.currencyMenu")}>
-          <DropdownMenu.RadioGroup value={props.currency} onValueChange={(next) => props.onChange(next as PriceCurrency)}>
-            {PRICE_CURRENCIES.map((currency) => (
-              <RadioEntry key={currency} value={currency} testId={`usage-currency-${currency}`}>
-                {t("usage.toolbar.currencyOption", { name: t(`usage.currencyNames.${currency}`), code: currency })}
-              </RadioEntry>
             ))}
           </DropdownMenu.RadioGroup>
         </DropdownMenu.Content>
