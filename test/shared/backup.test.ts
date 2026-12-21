@@ -39,6 +39,12 @@ describe("filterUiPreferences", () => {
     });
     expect(accepted).toEqual({ "amber.player.danmaku": JSON.stringify({ enabled: true, density: 0.5, opacity: 0.8, fontScale: 1.2 }), "amber.figures.width": "0.4" });
     expect(dropped).toEqual([]);
+    // Newer backups carry the speed; a speed out of range is dropped like any damaged value.
+    const withSpeed = JSON.stringify({ enabled: true, density: 0.5, opacity: 0.8, fontScale: 1.2, speed: 0.8 });
+    expect(filterUiPreferences({ "amber.player.danmaku": withSpeed }).accepted).toEqual({ "amber.player.danmaku": withSpeed });
+    expect(filterUiPreferences({ "amber.player.danmaku": JSON.stringify({ enabled: true, density: 0.5, opacity: 0.8, fontScale: 1.2, speed: 3 }) }).dropped).toEqual([
+      { key: "amber.player.danmaku", reason: "invalid_value" },
+    ]);
     const bad = filterUiPreferences({ "amber.player.danmaku": JSON.stringify({ enabled: "yes" }), "amber.figures.width": "0.1" });
     expect(bad.accepted).toEqual({});
     expect(bad.dropped.map((entry) => entry.reason)).toEqual(["invalid_value", "invalid_value"]);

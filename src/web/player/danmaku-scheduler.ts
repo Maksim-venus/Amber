@@ -3,7 +3,8 @@ import type { DanmakuItem, DanmakuMode } from "../../shared/dto/danmaku.ts";
 
 /**
  * How long an item may wait for a free lane before it is dropped: shown any later it would no
- * longer go with what is being said.
+ * longer go with what is being said. Measured against the default crossing time, so it stays
+ * the same whatever scrolling speed the user picks.
  */
 export const DANMAKU_MAX_WAIT_MS = DANMAKU_SCROLL_MS / 4;
 
@@ -43,10 +44,13 @@ export interface DanmakuChange {
   removed: number[];
 }
 
+/** The last scrolling item of a lane: where it is follows from when it entered and its speed in pixels per media ms. */
 interface ScrollTail {
   startMs: number;
   width: number;
   speed: number;
+  /** When it has left the picture; with its own crossing time, since the speed setting may have changed since. */
+  endMs: number;
 }
 
 /**
@@ -54,7 +58,9 @@ interface ScrollTail {
  * Items arrive in time order through a bounded queue (DANMAKU_QUEUE_MAX, oldest dropped
  * first; an item that waited DANMAKU_MAX_WAIT_MS is dropped), and at most
  * DANMAKU_ONSCREEN_MAX are on screen. A scrolling item crosses the picture in
- * DANMAKU_SCROLL_MS of media time, so a longer one moves faster; it takes the topmost lane
+ * DANMAKU_SCROLL_MS of media time divided by the chosen speed (`setSpeed`), so a longer one
+ * moves faster; a new speed applies to items placed from then on, while those on screen run
+ * out at the speed they entered with. It takes the topmost lane
  * where it neither runs into the tail of the item ahead nor catches up with it before that one
  * has left, and that no top or bottom item is held over. A top or bottom item holds a lane for
  * DANMAKU_FIXED_MS, one no scrolling item is crossing when there is such a lane. No new item is placed on a
@@ -74,6 +80,8 @@ export class DanmakuScheduler {
   private widths = new Map<string, number>();
   private avoid: DanmakuBand | undefined;
   private staticOnly = false;
+  /** How long a scrolling item placed now takes to cross the picture, in media ms. */
+  private scrollMs = DANMAKU_SCROLL_MS;
   private nextKey = 1;
   private lastMs = 0;
 
@@ -117,6 +125,16 @@ export class DanmakuScheduler {
     return this.reset(nowMs);
   }
 
+  /**
+   * How fast new scrolling items cross the picture, relative to the default (2 = in half the
+   * time). Items on screen keep their speed; lanes stay safe since each keeps its own tail's.
+   * Top and bottom items, and how long an item may wait for a lane, do not depend on it.
+   */
+  setSpeed(speed: number): void {
+    if (!Number.isFinite(speed) || speed <= 0) return;
+    this.scrollMs = DANMAKU_SCROLL_MS / speed;
+  }
+
   /** Nothing on screen and nothing waiting, until the next `reset`. */
   clear(): DanmakuChange {
     this.active = [];
@@ -133,7 +151,7 @@ export class DanmakuScheduler {
   reset(nowMs: number): DanmakuChange {
     this.clear();
     this.lastMs = nowMs;
-    const longest = Math.max(DANMAKU_SCROLL_MS, DANMAKU_FIXED_MS);
+    const longest = Math.max(this.scrollMs, DANMAKU_FIXED_MS);
     let index = firstAfter(this.items, nowMs - longest);
     const placed: PlacedDanmaku[] = [];
     for (; index < this.items.length; index += 1) {
@@ -215,12 +233,13 @@ export class DanmakuScheduler {
     const mode: DanmakuMode = this.staticOnly && item.mode === "scroll" ? "top" : item.mode;
     const lanes = this.scrollTails.length;
     if (mode === "scroll") {
-      const speed = (stage.width + width) / DANMAKU_SCROLL_MS;
+      const durationMs = this.scrollMs;
+      const speed = (stage.width + width) / durationMs;
       for (let lane = 0; lane < lanes; lane += 1) {
         const y = lane * stage.laneHeight;
         if (this.blocked(y) || this.held(y, atMs) || !fitsBehind(this.scrollTails[lane], atMs, width, speed, stage)) continue;
-        this.scrollTails[lane] = { startMs: atMs, width, speed };
-        return this.shown(item, mode, y, width, atMs, DANMAKU_SCROLL_MS);
+        this.scrollTails[lane] = { startMs: atMs, width, speed, endMs: atMs + durationMs };
+        return this.shown(item, mode, y, width, atMs, durationMs);
       }
       return undefined;
     }
@@ -252,7 +271,7 @@ export class DanmakuScheduler {
   private crossed(y: number, atMs: number): boolean {
     const stage = this.stage;
     if (stage === undefined) return false;
-    return this.scrollTails.some((tail, lane) => tail !== undefined && tail.startMs + DANMAKU_SCROLL_MS > atMs && overlaps(y, lane * stage.laneHeight, stage.laneHeight));
+    return this.scrollTails.some((tail, lane) => tail !== undefined && tail.endMs > atMs && overlaps(y, lane * stage.laneHeight, stage.laneHeight));
   }
 
   private shown(item: DanmakuItem, mode: DanmakuMode, y: number, width: number, startMs: number, durationMs: number): PlacedDanmaku {
@@ -263,15 +282,17 @@ export class DanmakuScheduler {
 }
 
 /**
- * Whether an item entering at `atMs` can follow `tail` in its lane: the one ahead has moved
- * clear by its own width and the gap, and a faster newcomer does not reach it before it has left.
+ * Whether an item entering at `atMs` at `speed` can follow `tail` in its lane: the one ahead
+ * has moved clear by its own width and the gap, and a faster newcomer does not reach it before
+ * it has left at `tail.endMs`. Both speeds and the tail's end come from the crossing time each
+ * was placed with, so a slower or faster setting moves the answer with it.
  */
 export function fitsBehind(tail: ScrollTail | undefined, atMs: number, width: number, speed: number, stage: Pick<DanmakuStage, "width" | "gap">): boolean {
   if (tail === undefined) return true;
   if (tail.speed * (atMs - tail.startMs) < tail.width + stage.gap) return false;
   if (speed <= tail.speed) return true;
   // The newcomer's left edge where the one ahead leaves the picture: not past its tail.
-  return speed * (tail.startMs + DANMAKU_SCROLL_MS - atMs) <= stage.width;
+  return speed * (tail.endMs - atMs) <= stage.width;
 }
 
 /** Whether two bands of height `pitch`, starting at `a` and `b`, overlap. */

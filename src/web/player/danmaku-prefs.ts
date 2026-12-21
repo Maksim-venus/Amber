@@ -47,6 +47,7 @@ export function writeDanmakuPrefs(change: Partial<DanmakuPrefs>): void {
     density: clampTo(DANMAKU_PREF_RANGES.density, merged.density),
     opacity: clampTo(DANMAKU_PREF_RANGES.opacity, merged.opacity),
     fontScale: clampTo(DANMAKU_PREF_RANGES.fontScale, merged.fontScale),
+    speed: clampTo(DANMAKU_PREF_RANGES.speed, merged.speed),
   };
   const raw = JSON.stringify(next);
   try {
@@ -68,6 +69,8 @@ export const DANMAKU_PREF_RANGES = {
   density: rangeOf(danmakuPrefsSchema.shape.density),
   opacity: rangeOf(danmakuPrefsSchema.shape.opacity),
   fontScale: rangeOf(danmakuPrefsSchema.shape.fontScale),
+  // Defaulted for entries stored before it existed; the range is that of the inner number.
+  speed: rangeOf(danmakuPrefsSchema.shape.speed.unwrap()),
 } as const;
 
 function clampTo(range: Range, value: number): number {

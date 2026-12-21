@@ -13,7 +13,9 @@ export const danmaku = {
   density: "密度",
   opacity: "不透明度",
   fontSize: "字号",
+  speed: "速度",
   percent: "{{value}}%",
+  times: "{{value}}×",
   reducedMotion: "系统开启了「减少动态效果」，弹幕不滚动，改为在顶部静止显示",
   result: {
     fetched: "已获取 {{count}} 条弹幕",

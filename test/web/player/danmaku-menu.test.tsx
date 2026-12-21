@@ -146,8 +146,25 @@ describe("DanmakuMenu", () => {
     fireEvent.change(screen.getByTestId("player-danmaku-density"), { target: { value: "0.5" } });
     fireEvent.change(screen.getByTestId("player-danmaku-opacity"), { target: { value: "0.6" } });
     fireEvent.change(screen.getByTestId("player-danmaku-font-scale"), { target: { value: "1.5" } });
-    expect(JSON.parse(localStorage.getItem(DANMAKU_PREFS_KEY) ?? "{}")).toEqual({ enabled: true, density: 0.5, opacity: 0.6, fontScale: 1.5 });
+    fireEvent.change(screen.getByTestId("player-danmaku-speed"), { target: { value: "0.8" } });
+    expect(JSON.parse(localStorage.getItem(DANMAKU_PREFS_KEY) ?? "{}")).toEqual({ enabled: true, density: 0.5, opacity: 0.6, fontScale: 1.5, speed: 0.8 });
     expect(screen.getByTestId("player-danmaku").getAttribute("data-active")).toBe("true");
+    await act(async () => undefined);
+  });
+
+  it("offers a speed slider after the size, 0.3–2 in tenths, shown and announced as a factor", async () => {
+    show({ fetchedAt: 1, count: 0 }, { "GET /api/contents/:id/danmaku": { body: { supported: true, snapshot: snapshot(0) } } });
+    open();
+    const sliders = screen.getAllByRole<HTMLInputElement>("slider");
+    expect(sliders.map((slider) => slider.dataset["testid"])).toEqual(["player-danmaku-density", "player-danmaku-opacity", "player-danmaku-font-scale", "player-danmaku-speed"]);
+    const speed = screen.getByRole<HTMLInputElement>("slider", { name: /速度/u });
+    expect([speed.min, speed.max, speed.step, speed.value]).toEqual(["0.3", "2", "0.1", "1"]);
+    expect(speed.getAttribute("aria-valuetext")).toBe("1.0×");
+    expect(speed.closest("label")?.textContent).toBe("速度1.0×");
+    fireEvent.change(speed, { target: { value: "0.8" } });
+    expect(speed.getAttribute("aria-valuetext")).toBe("0.8×");
+    expect(speed.closest("label")?.textContent).toBe("速度0.8×");
+    expect(JSON.parse(localStorage.getItem(DANMAKU_PREFS_KEY) ?? "{}").speed).toBe(0.8);
     await act(async () => undefined);
   });
 });

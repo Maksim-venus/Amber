@@ -54,7 +54,7 @@ describe("DanmakuScheduler lanes", () => {
   });
 
   it("checks both the entry gap and a faster newcomer catching up", () => {
-    const tail = { startMs: 0, width: 100, speed: (STAGE.width + 100) / DANMAKU_SCROLL_MS };
+    const tail = { startMs: 0, width: 100, speed: (STAGE.width + 100) / DANMAKU_SCROLL_MS, endMs: DANMAKU_SCROLL_MS };
     const needed = (tail.width + STAGE.gap) / tail.speed;
     expect(fitsBehind(tail, needed - 1, 100, tail.speed, STAGE)).toBe(false);
     expect(fitsBehind(tail, needed, 100, tail.speed, STAGE)).toBe(true);
@@ -62,6 +62,22 @@ describe("DanmakuScheduler lanes", () => {
     const fast = (STAGE.width + 700) / DANMAKU_SCROLL_MS;
     expect(fitsBehind(tail, needed, 700, fast, STAGE)).toBe(false);
     expect(fitsBehind(tail, DANMAKU_SCROLL_MS - STAGE.width / fast, 700, fast, STAGE)).toBe(true);
+  });
+
+  it("moves the catch-up answer with the crossing time the tail and the newcomer were placed with", () => {
+    // At half speed the one ahead stays on screen twice as long, so a faster newcomer must wait longer.
+    const slowMs = DANMAKU_SCROLL_MS / 0.5;
+    const tail = { startMs: 0, width: 100, speed: (STAGE.width + 100) / slowMs, endMs: slowMs };
+    const fast = (STAGE.width + 700) / slowMs;
+    const clearAt = slowMs - STAGE.width / fast;
+    expect(clearAt).toBeGreaterThan(DANMAKU_SCROLL_MS - STAGE.width / ((STAGE.width + 700) / DANMAKU_SCROLL_MS));
+    expect(fitsBehind(tail, clearAt - 1, 700, fast, STAGE)).toBe(false);
+    expect(fitsBehind(tail, clearAt, 700, fast, STAGE)).toBe(true);
+    // Its entry gap opens later too.
+    const needed = (tail.width + STAGE.gap) / tail.speed;
+    expect(needed).toBeCloseTo(2 * ((tail.width + STAGE.gap) / ((STAGE.width + 100) / DANMAKU_SCROLL_MS)));
+    expect(fitsBehind(tail, needed - 1, 100, tail.speed, STAGE)).toBe(false);
+    expect(fitsBehind(tail, needed, 100, tail.speed, STAGE)).toBe(true);
   });
 
   it("takes the topmost free lane, stacks top items downwards and bottom items upwards, each held DANMAKU_FIXED_MS", () => {
@@ -99,6 +115,65 @@ describe("DanmakuScheduler lanes", () => {
     for (const y of first) expect(y + STAGE.laneHeight <= 60 || y >= 140).toBe(true);
     subject.setAvoid(undefined);
     expect(subject.onScreen().map((shown) => shown.y)).toEqual(first);
+  });
+});
+
+describe("DanmakuScheduler speed", () => {
+  it("crosses in DANMAKU_SCROLL_MS divided by the speed, leaving top and bottom items as they are", () => {
+    const subject = scheduler([item(0, "s"), item(0, "t", "top"), item(10_000, "s2")]);
+    subject.setSpeed(0.5);
+    expect(subject.advance(0).added.map((shown) => [shown.item.text, shown.durationMs])).toEqual([
+      ["s", 2 * DANMAKU_SCROLL_MS],
+      ["t", DANMAKU_FIXED_MS],
+    ]);
+    subject.setSpeed(2);
+    expect(subject.advance(10_000).added.map((shown) => [shown.item.text, shown.durationMs])).toEqual([["s2", DANMAKU_SCROLL_MS / 2]]);
+    // The first one keeps the speed it entered with.
+    expect(subject.onScreen().find((shown) => shown.item.text === "s")?.durationMs).toBe(2 * DANMAKU_SCROLL_MS);
+  });
+
+  it("keeps items of the same lane apart across a speed change", () => {
+    // A slow long item enters, then the speed goes up: a short fast one may not catch it up.
+    const oneLane: DanmakuStage = { width: 800, height: 26, laneHeight: 26, gap: 20 };
+    const subject = scheduler([item(0, "x".repeat(10)), item(3000, "y".repeat(60))], oneLane);
+    subject.setSpeed(0.5);
+    const [ahead] = subject.advance(0).added;
+    subject.setSpeed(2);
+    let behind: ReturnType<DanmakuScheduler["onScreen"]>[number] | undefined;
+    for (let now = 3000; now <= 3000 + DANMAKU_MAX_WAIT_MS && behind === undefined; now += 50) behind = subject.advance(now).added[0];
+    // It would catch up within the wait limit, so it never shows.
+    expect(ahead?.durationMs).toBe(2 * DANMAKU_SCROLL_MS);
+    expect(behind).toBeUndefined();
+  });
+
+  it("lays the screen out at the chosen speed after a seek, looking back as far as a slow item stays", () => {
+    const subject = scheduler([item(1000, "slow")]);
+    subject.setSpeed(0.5);
+    // At the default speed it would have left by 1000 + DANMAKU_SCROLL_MS.
+    const shown = subject.reset(1000 + DANMAKU_SCROLL_MS + 500).added;
+    expect(shown.map((entry) => [entry.item.text, entry.durationMs])).toEqual([["slow", 2 * DANMAKU_SCROLL_MS]]);
+  });
+
+  it("keeps DANMAKU_MAX_WAIT_MS whatever the speed", () => {
+    expect(DANMAKU_MAX_WAIT_MS).toBe(DANMAKU_SCROLL_MS / 4);
+    const oneLane: DanmakuStage = { width: 800, height: 26, laneHeight: 26, gap: 20 };
+    // A long first item at a slow speed holds the only lane well past the wait limit.
+    const subject = scheduler([item(0, "a".repeat(40)), item(1, "b")], oneLane);
+    subject.setSpeed(0.3);
+    expect(subject.advance(1).added.map((shown) => shown.item.text)).toEqual(["a".repeat(40)]);
+    expect(subject.queued()).toBe(1);
+    // The waiting item is dropped after the same wait as at the default speed.
+    subject.advance(1 + DANMAKU_MAX_WAIT_MS);
+    expect(subject.queued()).toBe(1);
+    subject.advance(2 + DANMAKU_MAX_WAIT_MS);
+    expect(subject.queued()).toBe(0);
+  });
+
+  it("ignores a speed that is not a positive number", () => {
+    const subject = scheduler([item(0)]);
+    subject.setSpeed(0);
+    subject.setSpeed(Number.NaN);
+    expect(subject.advance(0).added[0]?.durationMs).toBe(DANMAKU_SCROLL_MS);
   });
 });
 

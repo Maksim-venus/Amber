@@ -16,8 +16,8 @@ const TRIGGER_CLASS = "player-button data-[state=open]:bg-white/15 data-[active=
 const FIELD_CLASS = "flex items-center gap-2";
 const ACTION_CLASS =
   "inline-flex h-7 shrink-0 items-center gap-1.5 rounded border border-white/20 px-2 outline-none hover:bg-white/15 focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent";
-/** Slider steps, as a share of the whole range: a tenth for density and size, a twentieth for opacity. */
-const STEP = { density: 0.1, opacity: 0.05, fontScale: 0.1 } as const;
+/** Slider steps: a tenth for density, size and speed, a twentieth for opacity. */
+const STEP = { density: 0.1, opacity: 0.05, fontScale: 0.1, speed: 0.1 } as const;
 
 /** Where the popover opens from a narrow player, which has no button: above the picture's bottom right corner, clear of the control bar. */
 const ANCHOR_INSET_PX = { right: 8, bottom: 48 } as const;
@@ -120,9 +120,22 @@ function outcomeText(outcome: DanmakuFetchOutcome, t: TFunction): string {
   }
 }
 
-function RangeField(props: { label: string; value: number; min: number; max: number; step: number; onChange: (value: number) => void; testId: string }) {
+/** A speed factor with one decimal (`0.8` → 「0.8×」), so the figure keeps its width while the slider moves. */
+const timesText = (value: number, t: TFunction): string => t("danmaku.times", { value: value.toFixed(1) });
+
+function RangeField(props: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  onChange: (value: number) => void;
+  testId: string;
+  /** How the value is shown and announced; a percent when absent. */
+  format?: (value: number) => string;
+}) {
   const { t } = useTranslation();
-  const valueText = t("danmaku.percent", { value: percent(props.value) });
+  const valueText = props.format === undefined ? t("danmaku.percent", { value: percent(props.value) }) : props.format(props.value);
   return (
     <label className={FIELD_CLASS}>
       <span className="w-14 shrink-0 text-white/70">{props.label}</span>
@@ -144,7 +157,7 @@ function RangeField(props: { label: string; value: number; min: number; max: num
 
 /**
  * The 「弹幕」 button of the local player's control bar and its compact popover: show or
- * hide danmaku, 「更新弹幕」, density, opacity and size, and one line saying how many items
+ * hide danmaku, 「更新弹幕」, density, opacity, size and scrolling speed, and one line saying how many items
  * the stored snapshot holds and when it was fetched. Opening it the first time on a Content
  * that never fetched any fetches once; after that only 「更新弹幕」 asks the platform. Each
  * outcome is said in words (a count, no danmaku, a failure that kept the last snapshot), and
@@ -315,6 +328,16 @@ export function DanmakuMenu(props: {
               step={STEP.fontScale}
               onChange={(fontScale) => setPrefs({ fontScale })}
               testId="player-danmaku-font-scale"
+            />
+            <RangeField
+              label={t("danmaku.speed")}
+              value={prefs.speed}
+              min={DANMAKU_PREF_RANGES.speed.min}
+              max={DANMAKU_PREF_RANGES.speed.max}
+              step={STEP.speed}
+              onChange={(speed) => setPrefs({ speed })}
+              testId="player-danmaku-speed"
+              format={(value) => timesText(value, t)}
             />
           </div>
           {reducedMotion ? (

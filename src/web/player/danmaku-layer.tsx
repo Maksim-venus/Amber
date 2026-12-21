@@ -119,6 +119,12 @@ function DanmakuLayer(props: { contentId: string; context: PlayerExtensionContex
     };
   }, [layer]);
 
+  // Before the stage, so the first layout already scrolls at the chosen speed. A later change
+  // applies to new items only; those on screen run out at the speed they entered with.
+  useLayoutEffect(() => {
+    clock?.scheduler.setSpeed(prefs.speed);
+  }, [clock, prefs.speed]);
+
   useLayoutEffect(() => {
     if (clock === undefined || layer === null) return;
     const family = getComputedStyle(layer).fontFamily;

@@ -1,7 +1,7 @@
 import { render, renderHook, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it } from "vitest";
-import { DANMAKU_PREFS_DEFAULT, DANMAKU_PREFS_KEY } from "../../../src/shared/danmaku-prefs.ts";
+import { DANMAKU_PREFS_DEFAULT, DANMAKU_PREFS_KEY, danmakuPrefsSchema } from "../../../src/shared/danmaku-prefs.ts";
 import type { ContentDetailDto } from "../../../src/shared/dto/content.ts";
 import { ApiClient } from "../../../src/web/api/client.ts";
 import { ApiProvider, createQueryClient } from "../../../src/web/api/context.tsx";
@@ -90,6 +90,26 @@ describe("danmaku preferences", () => {
     expect(readDanmakuPrefs()).toEqual(DANMAKU_PREFS_DEFAULT);
     writeDanmakuPrefs({ density: 0, fontScale: 9 });
     expect(readDanmakuPrefs()).toEqual({ ...DANMAKU_PREFS_DEFAULT, density: 0.1, fontScale: 2 });
+  });
+
+  it("read an entry stored before the speed existed as speed 1, keeping the rest", () => {
+    localStorage.setItem(DANMAKU_PREFS_KEY, JSON.stringify({ enabled: true, density: 0.5, opacity: 0.6, fontScale: 1.5 }));
+    expect(readDanmakuPrefs()).toEqual({ enabled: true, density: 0.5, opacity: 0.6, fontScale: 1.5, speed: 1 });
+    expect(DANMAKU_PREFS_DEFAULT.speed).toBe(1);
+  });
+
+  it("refuse a stored speed outside 0.3–2 and clamp a written one", () => {
+    for (const speed of [0.2, 2.1, "1"]) {
+      expect(danmakuPrefsSchema.safeParse({ ...DANMAKU_PREFS_DEFAULT, speed }).success).toBe(false);
+      localStorage.setItem(DANMAKU_PREFS_KEY, JSON.stringify({ ...DANMAKU_PREFS_DEFAULT, enabled: true, speed }));
+      expect(readDanmakuPrefs()).toEqual(DANMAKU_PREFS_DEFAULT);
+    }
+    expect(danmakuPrefsSchema.safeParse({ ...DANMAKU_PREFS_DEFAULT, speed: 0.3 }).success).toBe(true);
+    expect(danmakuPrefsSchema.safeParse({ ...DANMAKU_PREFS_DEFAULT, speed: 2 }).success).toBe(true);
+    writeDanmakuPrefs({ speed: 0.1 });
+    expect(readDanmakuPrefs().speed).toBe(0.3);
+    writeDanmakuPrefs({ speed: 5 });
+    expect(readDanmakuPrefs().speed).toBe(2);
   });
 
   it("size the text by the picture's height, within bounds, times the chosen size", () => {
