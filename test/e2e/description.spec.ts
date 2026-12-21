@@ -453,7 +453,8 @@ test.describe("expanding with the keyboard", () => {
     await installMockBackend(page);
     lecture(page, 2, { description: LONG, checkedAt: 1 });
     await openLecture(page, 2);
-    await page.getByTestId("content-rename").focus();
+    // Clicking the title (not focusable) moves the sequential focus starting point there, just above the toggle.
+    await page.getByTestId("content-title").click();
     await tabTo(page, toggle(page));
     await page.keyboard.press("Enter");
     await expect(toggle(page)).toHaveAttribute("aria-expanded", "true");

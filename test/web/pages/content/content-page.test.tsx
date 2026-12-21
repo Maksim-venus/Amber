@@ -325,10 +325,34 @@ describe("ContentPage", () => {
     mockApi(contentRoutes(contentDetail({ publishedAt: Date.UTC(2024, 4, 17, 13, 25) })));
     renderApp(<ContentPage />, { route: "/contents/c1", path: "/contents/:id" });
     const published = await screen.findByTestId("content-published");
-    expect(published.textContent).toBe("2024-05-17");
     expect(published.getAttribute("title")).toBe("发布时间：2024-05-17 21:25");
     const row = published.parentElement;
-    expect([...(row?.children ?? [])].slice(0, 3).map((child) => child.textContent)).toEqual(["Bilibili", "2024-05-17", "10:00"]);
+    const tags = [...(row?.children ?? [])].slice(0, 3);
+    expect(tags.map((tag) => tag.getAttribute("data-testid"))).toEqual(["content-source", "content-published", "content-duration"]);
+    // The visible value is bare; hover and screen readers get it named.
+    expect(tags.map((tag) => tag.querySelector("[aria-hidden='true']:not(svg)")?.textContent)).toEqual(["Bilibili", "2024-05-17", "10:00"]);
+    expect(tags.map((tag) => tag.querySelector(".sr-only")?.textContent)).toEqual(["来源：Bilibili", "发布时间：2024-05-17 21:25", "时长：10:00"]);
+    expect(tags.map((tag) => tag.getAttribute("title"))).toEqual(["来源：Bilibili", "发布时间：2024-05-17 21:25", "时长：10:00"]);
+  });
+
+  it("draws the source, date and length as icon tags in the publisher's shape, the source with its platform mark", async () => {
+    mockApi(contentRoutes(contentDetail({ publishedAt: Date.UTC(2024, 4, 17, 13, 25) })));
+    renderApp(<ContentPage />, { route: "/contents/c1", path: "/contents/:id" });
+    const source = await screen.findByTestId("content-source");
+    expect(source.querySelector("[data-platform-icon='bilibili']")).not.toBeNull();
+    for (const testId of ["content-source", "content-published", "content-duration"]) {
+      const tag = screen.getByTestId(testId);
+      expect(tag.className).toContain("rounded-full");
+      expect(tag.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+    }
+  });
+
+  it("marks a local file's source with a drive icon rather than a platform mark", async () => {
+    mockApi(contentRoutes(contentDetail({ source: { kind: "local" } })));
+    renderApp(<ContentPage />, { route: "/contents/c1", path: "/contents/:id" });
+    const source = await screen.findByTestId("content-source");
+    expect(source.querySelector("[data-platform-icon]")).toBeNull();
+    expect(source.querySelector("svg")).not.toBeNull();
   });
 
   it("shows the publisher before the source badge, with the full name on hover and for screen readers", async () => {
@@ -339,7 +363,7 @@ describe("ContentPage", () => {
     expect(channel.className).toContain("min-w-0");
     expect(within(channel).getByText("某个很长很长的发布者名字").className).toContain("truncate");
     expect(channel.parentElement?.firstElementChild).toBe(channel);
-    expect(channel.nextElementSibling?.textContent).toBe("Bilibili");
+    expect(channel.nextElementSibling?.getAttribute("data-testid")).toBe("content-source");
     expect(within(channel).getByText("发布者：某个很长很长的发布者名字").className).toContain("sr-only");
   });
 
@@ -357,14 +381,16 @@ describe("ContentPage", () => {
     expect(screen.queryByTestId("content-published")).toBeNull();
   });
 
-  it("renames from the title row and marks a pinned Content", async () => {
+  it("renames from the 「⋯」 menu, not from the title row, and marks a pinned Content", async () => {
     const { calls } = mockApi({
       ...contentRoutes(contentDetail({ pinnedAt: 5 })),
       "PATCH /api/contents/c1": { body: { ...contentDetail({ pinnedAt: 5 }), title: "新名字", customTitle: "新名字" } },
     });
     renderApp(<ContentPage />, { route: "/contents/c1", path: "/contents/:id" });
     expect(await screen.findByTestId("content-pinned")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("content-rename"));
+    expect(screen.queryByTestId("content-rename")).toBeNull();
+    fireEvent.keyDown(screen.getByTestId("content-menu"), { key: "Enter" });
+    fireEvent.click(await screen.findByTestId("content-menu-rename"));
     fireEvent.change(await screen.findByLabelText("标题"), { target: { value: "新名字" } });
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => expect(calls.find((call) => call.method === "PATCH")?.body).toEqual({ title: "新名字" }));
@@ -1049,22 +1075,22 @@ describe("ContentPage toolbar overflow", () => {
     return screen.findByRole("menu");
   };
 
-  it("keeps only 「重新获取简介」, 「重新获取封面」, 「导出内容包」 and 「删除」 in the menu of a platform video while every control fits", async () => {
+  it("keeps only 「重命名」, 「重新获取简介」, 「重新获取封面」, 「导出内容包」 and 「删除」 in the menu of a platform video while every control fits", async () => {
     mockApi(contentRoutes());
     renderApp(<ContentPage />, { route: "/contents/c1", path: "/contents/:id" });
     await screen.findByTestId("toolbar-row");
     expect(document.querySelectorAll("[data-toolbar-item][inert]")).toHaveLength(0);
     const menu = await openMenu();
-    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["重新获取简介", "重新获取封面", "导出内容包", "删除"]);
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["重命名", "重新获取简介", "重新获取封面", "导出内容包", "删除"]);
     expect(within(menu).getByRole("separator")).toBeTruthy();
   });
 
-  it("keeps only 「导出内容包」 and 「删除」 in the menu of a local file while every control fits", async () => {
+  it("keeps only 「重命名」, 「导出内容包」 and 「删除」 in the menu of a local file while every control fits", async () => {
     mockApi(contentRoutes(contentDetail({ source: { kind: "local" } })));
     renderApp(<ContentPage />, { route: "/contents/c1", path: "/contents/:id" });
     await screen.findByTestId("toolbar-row");
     const menu = await openMenu();
-    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["导出内容包", "删除"]);
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["重命名", "导出内容包", "删除"]);
     expect(within(menu).getByRole("separator")).toBeTruthy();
   });
 
@@ -1076,7 +1102,7 @@ describe("ContentPage toolbar overflow", () => {
     const hidden = [...document.querySelectorAll<HTMLElement>("[data-toolbar-item][inert]")].map((item) => item.dataset["toolbarItem"]);
     expect(hidden).toEqual(["cache-media", "collections"]);
     const menu = await openMenu();
-    expect(within(menu).getAllByRole("menuitem").map((item) => item.dataset["testid"])).toEqual(["overflow-cache-media", "overflow-collections", "content-menu-refetch-description", "content-menu-refetch-cover", "content-menu-export-pack", "content-menu-delete"]);
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.dataset["testid"])).toEqual(["content-menu-rename", "overflow-cache-media", "overflow-collections", "content-menu-refetch-description", "content-menu-refetch-cover", "content-menu-export-pack", "content-menu-delete"]);
     expect(within(menu).getByRole("separator")).toBeTruthy();
     // Greyed as the button is, with the reason the button only shows on hover.
     const cache = within(menu).getByTestId("overflow-cache-media");

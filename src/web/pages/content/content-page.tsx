@@ -2,13 +2,16 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { cacheDismissedStorageKey } from "../../cache-dismissed.ts";
 import {
   ArrowLeftRight,
+  CalendarDays,
   Check,
   ChevronRight,
+  Clock3,
   Download,
   Eye,
   EyeOff,
   FileText,
   FolderPlus,
+  HardDrive,
   HardDriveDownload,
   ImageDown,
   MoreHorizontal,
@@ -46,6 +49,7 @@ import { CollectionMembershipDialog } from "../../components/collection-membersh
 import { ErrorView } from "../../components/error-view.tsx";
 import { RenameContentDialog } from "../../components/rename-content-dialog.tsx";
 import { formatDuration, formatPublishedDate, formatPublishedDateTime } from "../../format.ts";
+import { PlatformIcon } from "../../ui/platform-icons/platform-icon.tsx";
 import { useMainWidth, useWindowWidth } from "../../layout-width.tsx";
 import { hasOnlinePlayer, playerSourceOf } from "../../player/capabilities.ts";
 import { saveCachedCopy } from "../../desktop/cached-media.ts";
@@ -1068,14 +1072,15 @@ function PlayerModeSwitch(props: { playback: PlaybackControls }) {
 }
 
 /**
- * The toolbar's trailing "⋯" menu: the controls the row has no room for, in
- * toolbar order, then 「删除」, which returns to the library.
+ * The toolbar's trailing "⋯" menu: 「重命名」 first, then the controls the row has no room
+ * for, in toolbar order, then 「删除」, which returns to the library.
  */
 function ContentMenu(props: { overflow: ToolbarItem[] }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { content } = useContentPage();
   const [deleting, setDeleting] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const description = useDescriptionFetch(content.id);
   const cover = useCoverFetch(content.id);
   const packWizard = useExportPackWizard();
@@ -1091,6 +1096,14 @@ function ContentMenu(props: { overflow: ToolbarItem[] }) {
         </Tooltip>
         <DropdownMenu.Portal>
           <DropdownMenu.Content align="end" sideOffset={4} className="z-50 min-w-36 rounded-md border border-line bg-surface p-1 text-sm shadow-lg">
+            <DropdownMenu.Item
+              className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 outline-none data-highlighted:bg-sunken"
+              onSelect={() => setRenaming(true)}
+              data-testid="content-menu-rename"
+            >
+              <Pencil size={14} aria-hidden="true" />
+              {t("library.rename.action")}
+            </DropdownMenu.Item>
             {props.overflow.map((item) => (
               <Fragment key={item.key}>{item.menu}</Fragment>
             ))}
@@ -1136,6 +1149,7 @@ function ContentMenu(props: { overflow: ToolbarItem[] }) {
           </DropdownMenu.Content>
         </DropdownMenu.Portal>
       </DropdownMenu.Root>
+      <RenameContentDialog contentId={renaming ? content.id : undefined} onOpenChange={setRenaming} />
       <DeleteContentDialog
         content={deleting ? { id: content.id, ...(content.title === undefined ? {} : { title: content.title }) } : undefined}
         onOpenChange={setDeleting}
@@ -1282,7 +1296,7 @@ function MiddleColumn(props: {
 function TitleRow(props: { content: ContentDetailDto }) {
   const { t } = useTranslation();
   const { content } = props;
-  const [renaming, setRenaming] = useState(false);
+  const sourceName = t(`common.source.${content.source.kind}`);
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-start gap-1">
@@ -1292,28 +1306,34 @@ function TitleRow(props: { content: ContentDetailDto }) {
         <h1 className="text-base font-semibold" data-testid="content-title">
           {content.title ?? t("contentView.untitled")}
         </h1>
-        <Tooltip content={t("library.rename.action")}>
-          <button
-            type="button"
-            className={`mt-0.5 shrink-0 rounded p-1 text-muted hover:bg-sunken hover:text-ink ${FOCUS_RING}`}
-            aria-label={t("library.rename.action")}
-            onClick={() => setRenaming(true)}
-            data-testid="content-rename"
-          >
-            <Pencil size={14} aria-hidden="true" />
-          </button>
-        </Tooltip>
       </div>
-      <RenameContentDialog contentId={renaming ? content.id : undefined} onOpenChange={setRenaming} />
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
         <ChannelTitle content={content} />
-        <span className="rounded bg-sunken px-1.5 py-0.5">{t(`common.source.${content.source.kind}`)}</span>
+        <MetaTag
+          label={t("contentView.source", { name: sourceName })}
+          icon={content.source.kind === "local" ? <HardDrive size={12} aria-hidden="true" /> : <PlatformIcon platform={content.source.kind} size={12} />}
+          testId="content-source"
+        >
+          {sourceName}
+        </MetaTag>
         {content.publishedAt === undefined ? null : (
-          <span title={t("contentView.publishedAt", { time: formatPublishedDateTime(content.publishedAt) })} data-testid="content-published">
+          <MetaTag
+            label={t("contentView.publishedAt", { time: formatPublishedDateTime(content.publishedAt) })}
+            icon={<CalendarDays size={12} aria-hidden="true" />}
+            testId="content-published"
+          >
             {formatPublishedDate(content.publishedAt)}
-          </span>
+          </MetaTag>
         )}
-        {content.durationMs === undefined ? null : <span>{formatDuration(content.durationMs)}</span>}
+        {content.durationMs === undefined ? null : (
+          <MetaTag
+            label={t("contentView.duration", { duration: formatDuration(content.durationMs) })}
+            icon={<Clock3 size={12} aria-hidden="true" />}
+            testId="content-duration"
+          >
+            {formatDuration(content.durationMs)}
+          </MetaTag>
+        )}
         {content.collections.map((collection) => (
           <Link key={collection.id} to={`/collections/${collection.id}`} className={TEXT_ACTION_CLASS}>
             {collection.name}
@@ -1324,6 +1344,25 @@ function TitleRow(props: { content: ContentDetailDto }) {
       <ContentDescription content={content} />
       <CoverFetchStatus contentId={content.id} />
     </div>
+  );
+}
+
+/**
+ * One fact about the Content under its title (source, publish date, length), in the publisher
+ * tag's shape but neutral, so the publisher stays the one accented tag. The hover text and the
+ * screen-reader text name the fact (「时长：12:34」); the visible text is the bare value.
+ */
+function MetaTag(props: { label: string; icon: ReactNode; testId: string; children: ReactNode }) {
+  return (
+    <span
+      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-panel px-2 py-0.5 tabular-nums text-muted ring-1 ring-line ring-inset [&>svg]:shrink-0"
+      title={props.label}
+      data-testid={props.testId}
+    >
+      {props.icon}
+      <span className="sr-only">{props.label}</span>
+      <span aria-hidden="true">{props.children}</span>
+    </span>
   );
 }
 

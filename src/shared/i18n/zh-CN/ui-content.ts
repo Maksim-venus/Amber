@@ -3,6 +3,8 @@ export const contentView = {
   untitled: "未命名内容",
   publishedAt: "发布时间：{{time}}",
   channel: "发布者：{{name}}",
+  source: "来源：{{name}}",
+  duration: "时长：{{duration}}",
   citation: {
     jump: "跳转",
     unresolved: "引用无法定位",
