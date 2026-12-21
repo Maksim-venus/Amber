@@ -467,7 +467,8 @@ export function SubtitlesTab() {
                 type="button"
                 data-segment-id={segment.id}
                 {...(isCurrent ? { "data-testid": "current-sentence" } : {})}
-                className={`flex w-full flex-col px-4 py-1.5 text-left text-sm hover:bg-sunken ${isSelected ? "bg-accent-soft" : ""} ${isCurrent ? "font-medium text-accent" : ""}`}
+                // One background per row, playing first; a weight change would reflow the row as it plays.
+                className={`flex w-full flex-col px-4 py-1.5 text-left text-sm ${isCurrent ? "bg-playing" : isSelected ? "bg-accent-soft" : "hover:bg-sunken"}`}
                 onClick={() => onRow(segment)}
               >
                 {unassignedStart ? (

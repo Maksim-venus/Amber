@@ -21,6 +21,9 @@
   --color-warn-soft: #fbf5cf;
   --color-danger-soft: #fdeceb;
   --color-ok-soft: #eef8f1;
+  /* The sentence playing now in the reader and subtitle list, and the weaker tint of sentences overlapping it. */
+  --color-playing: #f8dc9c;
+  --color-playing-soft: #fcefd2;
   /* Explanatory text: 13 px on a 20 px line, between body (14) and metadata (12). */
   --text-note: 0.8125rem;
   --text-note--line-height: 1.25rem;
@@ -70,6 +73,8 @@
   --color-warn-soft: #302c14;
   --color-danger-soft: #3b201d;
   --color-ok-soft: #1c3326;
+  --color-playing: #5b4418;
+  --color-playing-soft: #43371f;
   color-scheme: dark;
   --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a19d95' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }
@@ -94,6 +99,8 @@ html[data-theme="bean-green"] {
   --color-warn-soft: #eee9b9;
   --color-danger-soft: #f2d9d2;
   --color-ok-soft: #e2f4e4;
+  --color-playing: #f1dc94;
+  --color-playing-soft: #dcecbe;
   --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23445c4a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }
 
@@ -114,6 +121,8 @@ html[data-theme="parchment"] {
   --color-warn-soft: #f2e8a6;
   --color-danger-soft: #f4dccf;
   --color-ok-soft: #e0ecd0;
+  --color-playing: #ebc677;
+  --color-playing-soft: #efdcae;
   --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236b5b45' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }
 

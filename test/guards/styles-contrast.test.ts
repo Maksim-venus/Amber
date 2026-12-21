@@ -76,7 +76,8 @@ const PAIRS: ReadonlyArray<readonly [string, readonly string[]]> = [
   // Field errors sit on every ground, the sunken one included.
   ["danger", ["surface", "panel", "sunken", "danger-soft"]],
   ["ok", ["ok-soft"]],
-  ["ink", ["warn-soft", "danger-soft", "ok-soft"]],
+  // The reading text keeps its colour on the playing sentence and on the sentences overlapping it.
+  ["ink", ["warn-soft", "danger-soft", "ok-soft", "playing", "playing-soft"]],
   ["muted", ["surface", "panel", "sunken", "warn-soft", "danger-soft", "ok-soft"]],
   // The final destructive button draws its label in the surface colour on the danger fill.
   ["surface", ["danger"]],
@@ -107,13 +108,13 @@ const HEAT_STEPS: Record<string, string[]> = {
 describe("theme colour contrast", () => {
   it("declares the shared roles in every theme", () => {
     for (const [name, colors] of Object.entries(THEMES)) {
-      for (const role of ["surface", "panel", "sunken", "ink", "muted", "link", "warn", "warn-soft", "danger", "danger-soft", "ok", "ok-soft"]) {
+      for (const role of ["surface", "panel", "sunken", "ink", "muted", "link", "warn", "warn-soft", "danger", "danger-soft", "ok", "ok-soft", "playing", "playing-soft"]) {
         expect(colors[role], `${name}: --color-${role}`).toMatch(/^#[0-9a-f]{6}$/);
       }
     }
     // Each non-default theme sets its own notice colours rather than inheriting the light ones.
     for (const selector of [".dark", 'html[data-theme="bean-green"]', 'html[data-theme="parchment"]']) {
-      expect(Object.keys(colorsOf(selector))).toEqual(expect.arrayContaining(["link", "warn", "warn-soft", "danger-soft", "ok-soft"]));
+      expect(Object.keys(colorsOf(selector))).toEqual(expect.arrayContaining(["link", "warn", "warn-soft", "danger-soft", "ok-soft", "playing", "playing-soft"]));
     }
   });
 

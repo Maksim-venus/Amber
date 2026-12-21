@@ -312,13 +312,16 @@ test.describe("a local video", () => {
     await openLocal(page, PLAIN);
     await seekClip(page, 100.4);
     await scrollReader(page, 0);
+    // The target is the playing sentence, which has a background of its own to come back to.
+    const own = await sentenceAt(page, 100).evaluate((element) => getComputedStyle(element).backgroundColor);
+    expect(own).not.toBe("rgba(0, 0, 0, 0)");
     await locateButton(page).click();
     await expect(sentenceAt(page, 100)).toHaveAttribute(PULSE_ATTRIBUTE, "");
     const style = await sentenceAt(page, 100).evaluate((element) => ({ animation: getComputedStyle(element).animationName, background: getComputedStyle(element).backgroundColor }));
     expect(style.animation).toBe("none");
-    expect(style.background).not.toBe("rgba(0, 0, 0, 0)");
+    expect(style.background).not.toBe(own);
     await expect(sentenceAt(page, 100)).not.toHaveAttribute(PULSE_ATTRIBUTE, /.*/, { timeout: READER_LOCATE_PULSE_MS * 3 });
-    expect(await sentenceAt(page, 100).evaluate((element) => getComputedStyle(element).backgroundColor)).toBe("rgba(0, 0, 0, 0)");
+    expect(await sentenceAt(page, 100).evaluate((element) => getComputedStyle(element).backgroundColor)).toBe(own);
   });
 });
 

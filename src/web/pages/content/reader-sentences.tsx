@@ -74,6 +74,34 @@ export function ReaderTime(props: { startMs: number; onSeek: () => void }) {
 }
 
 /**
+ * The background of one sentence run. The states share one element, so exactly one background
+ * class is emitted and the order of precedence lives here rather than in the order Tailwind
+ * happens to write its utilities: playing > selected > overlapping the playing moment > changed.
+ * The selection ring is an outline, so it stays on a playing sentence. A changed sentence that
+ * is playing shows its change as a 2 px bar in the change colour along the bottom of the playing
+ * background, so following along while reviewing edits still shows which sentence was edited
+ * (laying the change tint over the playing colour mixes them into a muddy third colour). The hover tint only goes on runs with no
+ * background of their own: on a marked run it would hide the mark under the pointer.
+ *
+ * The playing background reaches 2 px above and below the text (vertical padding on an inline
+ * box does not move the lines): a note highlight inside covers only the glyph box, so the
+ * playing colour still shows as a rim around it. `box-decoration-break: clone` gives every line
+ * of a wrapped sentence its own rounded rim.
+ */
+export function sentenceMarks(state: { current: boolean; overlap: boolean; selected: boolean; change: "ai" | "user" | undefined }): string {
+  const ring = state.selected ? "ring-1 ring-accent/50" : "";
+  const tint = state.change === "ai" ? "bg-sky-500/15" : state.change === "user" ? "bg-emerald-500/15" : "";
+  if (state.current) {
+    const changeBar = state.change === "ai" ? "shadow-[inset_0_-2px_0_var(--color-sky-500)]" : state.change === "user" ? "shadow-[inset_0_-2px_0_var(--color-emerald-500)]" : "";
+    return `bg-playing py-0.5 box-decoration-clone ${changeBar} ${ring}`.replace(/\s+/g, " ").trim();
+  }
+  if (state.selected) return `bg-accent-soft ${ring}`;
+  if (state.overlap) return "bg-playing-soft";
+  if (tint !== "") return tint;
+  return "hover:bg-sunken";
+}
+
+/**
  * The sentences of one paragraph as clickable runs, with the reading separators between them.
  * The separator is a bare text node so it is neither clickable nor marked as changed.
  */
@@ -82,14 +110,9 @@ export function SentenceRuns(props: SentenceViewProps & { segments: readonly Tra
     <>
       {props.segments.map((segment, index) => {
         const change = props.changes.get(segment.id);
-        const overlap = segment.id !== props.currentId && props.overlapIds.has(segment.id);
-        const marks = [
-          segment.id === props.selectedId ? "bg-accent-soft ring-1 ring-accent/50" : "",
-          segment.id === props.currentId ? "underline decoration-accent decoration-2" : "",
-          // Dotted and thinner: weaker by shape as well as by tone, so it does not rely on colour.
-          overlap ? "bg-accent-soft/40 underline decoration-dotted decoration-accent/70 decoration-2" : "",
-          change === "ai" ? "bg-sky-500/15" : change === "user" ? "bg-emerald-500/15" : "",
-        ].join(" ");
+        const current = segment.id === props.currentId;
+        const overlap = !current && props.overlapIds.has(segment.id);
+        const marks = sentenceMarks({ current, overlap, selected: segment.id === props.selectedId, change });
         const previous = index === 0 ? undefined : props.segments[index - 1];
         return (
           <Fragment key={segment.id}>
@@ -99,7 +122,7 @@ export function SentenceRuns(props: SentenceViewProps & { segments: readonly Tra
               {...(segment.id === props.currentId ? { "data-testid": "current-sentence" } : {})}
               {...(overlap ? { "data-overlap-current": "true" } : {})}
               {...(segment.id === props.selectedId ? { "aria-current": "true" as const } : {})}
-              className={`cursor-pointer rounded hover:bg-sunken ${marks}`}
+              className={`cursor-pointer rounded ${marks}`}
               onClick={() => {
                 // The click that ends a drag selection is not a request to play from here.
                 if (window.getSelection()?.isCollapsed === false) return;

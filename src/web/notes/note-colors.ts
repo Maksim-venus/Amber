@@ -55,8 +55,8 @@ export function backgroundClass(color: NoteColor): string {
 }
 
 /**
- * Underline of a run whose newest underline note has `color`; set lower than the current
- * sentence's accent underline so both stay visible.
+ * Underline of a run whose newest underline note has `color`; set a little below the glyphs so
+ * it stays clear of the descenders and of the playing sentence's background rim.
  */
 export function underlineClass(color: NoteColor): string {
   return `underline decoration-2 underline-offset-[5px] ${UNDERLINE[color]}`;
