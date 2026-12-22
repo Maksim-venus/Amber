@@ -9,6 +9,18 @@ interface TimedText {
   endMs: number;
 }
 
+/** Empty transcript for a DashScope chunk that contained no speech. */
+export function emptyDashscopeResult(context: CanonicalContext): CanonicalAsrResult {
+  return {
+    text: "",
+    language: "und",
+    segments: [],
+    provider: "custom",
+    model: context.model,
+    durationMs: context.durationMs ?? 0,
+  };
+}
+
 /**
  * Turns a DashScope multimodal-generation ASR answer into `CanonicalAsrResult`.
  * Accepts a single JSON object or an SSE stream of `data:` events. Sentence and word

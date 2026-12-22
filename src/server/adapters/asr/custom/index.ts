@@ -26,12 +26,13 @@ import { childProcessEnv, type ProcessRunner } from "../../../ports/process-runn
 import type { SecretStore } from "../../../ports/secret-store.ts";
 import { multipartStream } from "../shared/multipart.ts";
 import { base64ByteLength, DASHSCOPE_BASE64_MAX_BYTES, DASHSCOPE_CHUNK_MAX_BYTES, planDashscopeChunks } from "./chunk.ts";
-import { canonicalFromDashscopeResponse, mergeChunkResults } from "./dashscope-result.ts";
-import { httpError, transportError, unsupportedOptionalParam } from "./errors.ts";
+import { canonicalFromDashscopeResponse, emptyDashscopeResult, mergeChunkResults } from "./dashscope-result.ts";
+import { dashscopeNoSpeech, httpError, transportError, unsupportedOptionalParam } from "./errors.ts";
 import { canonicalFromResponse } from "./result.ts";
 
 export { canonicalFromResponse } from "./result.ts";
-export { canonicalFromDashscopeResponse, mergeChunkResults } from "./dashscope-result.ts";
+export { canonicalFromDashscopeResponse, emptyDashscopeResult, mergeChunkResults } from "./dashscope-result.ts";
+export { dashscopeNoSpeech } from "./errors.ts";
 export { dashscopeMultimodalGenerationUrl, normalizeAsrTranscriptionBaseUrl } from "../../../../shared/asr-presets.ts";
 export { planDashscopeChunks } from "./chunk.ts";
 
@@ -234,7 +235,7 @@ class CustomAsrProvider implements AsrSyncProvider {
     const results: Array<{ offsetMs: number; result: CanonicalAsrResult }> = [];
     try {
       for (const [index, chunk] of chunks.entries()) {
-        const payload = dashscopePayload(this.modelId, chunk.bytes, chunk.mimeType, language);
+        const payload = dashscopePayload(this.modelId, chunk.bytes, chunk.mimeType, language, chunk.sampleRate);
         let response: OutboundResponse;
         let text: string;
         try {
@@ -255,16 +256,25 @@ class CustomAsrProvider implements AsrSyncProvider {
         } catch (error) {
           throw transportError(error, signal, true);
         }
+        const durationMs = chunk.durationMs > 0 ? chunk.durationMs : audio.durationMs;
         if (response.status < 200 || response.status >= 300) {
-          throw httpError(response.status, text);
+          // Silence or music-only audio, including the 2-second test-connection tone.
+          if (!dashscopeNoSpeech(response.status, text)) {
+            throw httpError(response.status, text);
+          }
+          results.push({
+            offsetMs: chunk.startMs,
+            result: emptyDashscopeResult({ model: this.modelId, ...(durationMs === undefined ? {} : { durationMs }) }),
+          });
+        } else {
+          results.push({
+            offsetMs: chunk.startMs,
+            result: canonicalFromDashscopeResponse(text, {
+              model: this.modelId,
+              ...(durationMs === undefined ? {} : { durationMs }),
+            }),
+          });
         }
-        results.push({
-          offsetMs: chunk.startMs,
-          result: canonicalFromDashscopeResponse(text, {
-            model: this.modelId,
-            ...(chunk.durationMs > 0 ? { durationMs: chunk.durationMs } : audio.durationMs === undefined ? {} : { durationMs: audio.durationMs }),
-          }),
-        });
         onProgress?.(Math.min(1, (index + 1) / chunks.length));
       }
     } finally {
@@ -281,7 +291,7 @@ class CustomAsrProvider implements AsrSyncProvider {
   private async dashscopeChunks(
     audio: AsrTranscribeInput["audio"],
     signal: AbortSignal,
-  ): Promise<Array<{ startMs: number; durationMs: number; bytes: Uint8Array; mimeType: string; scratchRef?: string }>> {
+  ): Promise<Array<{ startMs: number; durationMs: number; bytes: Uint8Array; mimeType: string; sampleRate?: number; scratchRef?: string }>> {
     const plan = planDashscopeChunks(audio.durationMs, audio.sizeBytes);
     if (plan.length === 1 && audio.sizeBytes <= DASHSCOPE_CHUNK_MAX_BYTES && base64ByteLength(audio.sizeBytes) <= DASHSCOPE_BASE64_MAX_BYTES) {
       return [{ startMs: 0, durationMs: audio.durationMs ?? 0, bytes: await readAll(this.options.files.read(audio.storageRef)), mimeType: audio.mimeType }];
@@ -291,9 +301,9 @@ class CustomAsrProvider implements AsrSyncProvider {
     }
     const id = this.options.newId?.() ?? monotonicFactory()();
     const source = this.options.files.pathOf(audio.storageRef);
-    const chunks: Array<{ startMs: number; durationMs: number; bytes: Uint8Array; mimeType: string; scratchRef?: string }> = [];
+    const chunks: Array<{ startMs: number; durationMs: number; bytes: Uint8Array; mimeType: string; sampleRate?: number; scratchRef?: string }> = [];
     for (const [index, item] of plan.entries()) {
-      const scratchRef = `tmp/asr-custom/${id}-${index}.flac`;
+      const scratchRef = `tmp/asr-custom/${id}-${index}.mp3`;
       const output = this.options.files.pathOf(scratchRef);
       await this.options.files.writeAtomic(scratchRef, new Uint8Array());
       const startSec = (item.startMs / 1000).toFixed(3);
@@ -314,8 +324,12 @@ class CustomAsrProvider implements AsrSyncProvider {
             "1",
             "-ar",
             "16000",
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            "64k",
             "-f",
-            "flac",
+            "mp3",
             output,
           ],
           env: childProcessEnv(this.options.env ?? {}),
@@ -330,13 +344,13 @@ class CustomAsrProvider implements AsrSyncProvider {
       if (bytes.byteLength > DASHSCOPE_CHUNK_MAX_BYTES || base64ByteLength(bytes.byteLength) > DASHSCOPE_BASE64_MAX_BYTES) {
         throw amberError("asr_failed", "a DashScope audio chunk exceeds the Base64 size limit", { code: "asr_failed.invalid_audio" });
       }
-      chunks.push({ startMs: item.startMs, durationMs: item.durationMs, bytes, mimeType: "audio/flac", scratchRef });
+      chunks.push({ startMs: item.startMs, durationMs: item.durationMs, bytes, mimeType: "audio/mpeg", sampleRate: 16000, scratchRef });
     }
     return chunks;
   }
 }
 
-function dashscopePayload(model: string, bytes: Uint8Array, mimeType: string, language: string | undefined): string {
+function dashscopePayload(model: string, bytes: Uint8Array, mimeType: string, language: string | undefined, sampleRate: number | undefined): string {
   const format = formatOf(mimeType);
   const mime = mimeOf(format, mimeType);
   return JSON.stringify({
@@ -351,7 +365,8 @@ function dashscopePayload(model: string, bytes: Uint8Array, mimeType: string, la
     },
     parameters: {
       format,
-      sample_rate: "16000",
+      // Transcoded chunks are 16 kHz; original single-chunk files keep their own rate.
+      ...(sampleRate === undefined ? {} : { sample_rate: sampleRate }),
       ...(language === undefined ? {} : { language_hints: [language] }),
     },
   });

@@ -38,6 +38,22 @@ function mentions(detail: OpenAiError, pattern: RegExp): boolean {
   return [detail.code, detail.message, detail.param].some((part) => part !== undefined && pattern.test(part));
 }
 
+/**
+ * DashScope sync ASR answers HTTP 400 with `{}` when the audio has no speech.
+ * Any other 400 body, including one that names a `code`, `message`, or `error`, is a real refusal.
+ */
+export function dashscopeNoSpeech(status: number, body: string): boolean {
+  if (status !== 400) {
+    return false;
+  }
+  try {
+    const parsed: unknown = JSON.parse(body);
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) && Object.keys(parsed).length === 0;
+  } catch {
+    return false;
+  }
+}
+
 /** Whether a 400 is about an optional transcription parameter rather than the audio or model. */
 export function unsupportedOptionalParam(status: number, body: string): boolean {
   if (status !== 400 && status !== 422) {
