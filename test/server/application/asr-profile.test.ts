@@ -35,9 +35,17 @@ function setup() {
   open.push(h);
   const fake = new FakeAsrFactory();
   const presetOnly = presetOnlyFactory();
+  const custom: AsrProviderFactory = {
+    descriptor: ASR_PRESETS.custom,
+    create: () => {
+      throw new Error("not used");
+    },
+    probe: async () => ({}),
+  };
   const factories = new Map<AsrProviderId, AsrProviderFactory>([
     ["elevenlabs", fake],
     ["dashscope", presetOnly],
+    ["custom", custom],
   ]);
   let now = 1_000;
   const service = new AsrProfileService({ repository: h.repository, secrets: h.secrets, factories, newId: h.newId, now: () => (now += 1) });
@@ -130,6 +138,18 @@ describe("AsrProfileService", () => {
     const custom = await service.create(LOCAL, { name: "x", provider: "elevenlabs", baseURL: "https://asr.invalid///" });
     expect(custom.baseURL).toBe("https://asr.invalid");
     expect(service.list(LOCAL).items).toHaveLength(1);
+  });
+
+  it("requires a Base URL for the custom provider and strips a pasted transcriptions path", async () => {
+    const { service } = setup();
+    expect(await codeOfAsync(() => service.create(LOCAL, { name: "x", provider: "custom", models: ids("whisper-1") }))).toBe("invalid_request");
+    const profile = await service.create(LOCAL, {
+      name: "本地 Whisper",
+      provider: "custom",
+      models: ids("whisper-1"),
+      baseURL: "https://asr.example.test/v1/audio/transcriptions/",
+    });
+    expect(profile).toMatchObject({ provider: "custom", baseURL: "https://asr.example.test/v1", models: [{ modelId: "whisper-1", family: "openai_transcriptions" }] });
   });
 
   it("reorders and edits the model list, keeping a model whose family no longer resolves until it is removed", async () => {

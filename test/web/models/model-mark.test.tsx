@@ -40,11 +40,12 @@ describe("AsrServiceMark", () => {
       <div>
         <AsrServiceMark provider="elevenlabs" />
         <AsrServiceMark provider="dashscope" />
+        <AsrServiceMark provider="custom" />
         <AsrServiceMark provider={undefined} />
         <AsrServiceMark provider="openai" />
         <AsrServiceMark provider="toString" />
       </div>,
     );
-    expect(marks(container)).toEqual(["elevenlabs", "dashscope", "neutral", "neutral", "neutral"]);
+    expect(marks(container)).toEqual(["elevenlabs", "dashscope", "neutral", "neutral", "neutral", "neutral"]);
   });
 });

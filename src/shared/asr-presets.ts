@@ -68,6 +68,14 @@ export function asrDiarizationSupport(preset: AsrPreset, modelId: string): AsrDi
 export const ASR_MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
 /**
+ * OpenAI-compatible transcription Base URLs: trailing slashes off, and a pasted
+ * `/audio/transcriptions` suffix removed so the adapter can append the protocol path.
+ */
+export function normalizeAsrTranscriptionBaseUrl(baseURL: string): string {
+  return baseURL.replace(/\/+$/u, "").replace(/\/audio\/transcriptions$/iu, "");
+}
+
+/**
  * The family a profile's model follows: the one stored with it, else the one Amber knows it
  * by. `undefined` when neither names a family the provider still has; such a model cannot
  * be used (`asr_failed.model_unavailable`).
@@ -123,5 +131,24 @@ export const ASR_PRESETS: Readonly<Record<AsrProviderId, AsrPreset>> = {
       "qwen-audio-3.1-asr-flash-filetrans": { speakerCount: { min: 2, max: 100, semantics: "reference" }, recommendedMaxDurationSec: 7200 },
       "fun-asr": { speakerCount: { min: 2, max: 100, semantics: "reference" }, recommendedMaxDurationSec: 7200 },
     },
+  },
+  // User-supplied OpenAI-compatible `/audio/transcriptions` endpoint. No official host:
+  // the Base URL is required and still subject to the outbound network policy.
+  custom: {
+    provider: "custom",
+    baseUrlPolicy: "any",
+    endpoints: [],
+    models: ["whisper-1", "whisper-large-v3", "gpt-4o-transcribe", "FunAudioLLM/SenseVoiceSmall"],
+    recommendedModels: ["whisper-1"],
+    defaultModel: "whisper-1",
+    families: [{ id: "openai_transcriptions", terminology: true }],
+    customModelFamily: "openai_transcriptions",
+    knownModels: {
+      "whisper-1": "openai_transcriptions",
+      "whisper-large-v3": "openai_transcriptions",
+      "gpt-4o-transcribe": "openai_transcriptions",
+      "FunAudioLLM/SenseVoiceSmall": "openai_transcriptions",
+    },
+    diarization: {},
   },
 };

@@ -1,5 +1,5 @@
 import { monotonicFactory } from "ulid";
-import { asrModelFamily } from "../../shared/asr-presets.ts";
+import { asrModelFamily, normalizeAsrTranscriptionBaseUrl } from "../../shared/asr-presets.ts";
 import { ASR_TEST_AUDIO_MS } from "../../shared/defaults.ts";
 import type {
   AsrModelTestResultDto,
@@ -375,9 +375,15 @@ export class AsrProfileService {
       return normalized;
     }
     if (given === undefined) {
+      if (descriptor.endpoints.length === 0) {
+        throw amberError("invalid_request", "baseURL is required for this provider", { params: { detail: "baseURL" } });
+      }
       return undefined;
     }
-    const normalized = normalizeBaseUrl(given);
+    const normalized = normalizeAsrTranscriptionBaseUrl(normalizeBaseUrl(given));
+    if (normalized === "") {
+      throw amberError("invalid_request", "baseURL is not a URL", { params: { detail: "baseURL" } });
+    }
     await this.targets.check(normalized);
     return normalized;
   }

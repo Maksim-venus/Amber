@@ -13,7 +13,7 @@ Amber 是一款开源的 AI 音视频处理工具，用户可以导入本地或�
 ## 功能特性
 
 - **多来源导入**：本地音视频文件，Bilibili、YouTube、小红书、抖音链接（Bilibili 与抖音合集、YouTube 播放列表可整批导入；小红书只支持视频笔记）；可为音视频附带导入 SRT / VTT / ASS 字幕或 Amber 字幕包，导入时可还原发言人与双语译文。
-- **文稿获取**：平台字幕、导入的字幕文件，或语音转录。转录服务当前支持 ElevenLabs 与阿里云百炼，可在其下添加模型，后续会增加更多服务商。
+- **文稿获取**：平台字幕、导入的字幕文件，或语音转录。转录服务当前支持 ElevenLabs、阿里云百炼，以及自定义 OpenAI 兼容转录接口（Base URL、API Key 与模型 ID）。
 - **灵活接入 AI 模型**：添加多个模型服务，包括自定义 Base URL 与模型 ID；当前支持 OpenAI 兼容与 Anthropic Messages 两种协议。
 - **AI 整理**：校对、分章、总结（单条内容与合集归纳）、AI 高光、翻译。AI 处理只在用户点「开始处理」或手动发起时进行，原文改动后不会自动重算。
 - **学习**：全文搜索、基于文稿的 AI 对话（回答附可跳转的原文出处）、笔记（下划线、高亮、评论）、术语表。
@@ -26,6 +26,41 @@ Amber 是一款开源的 AI 音视频处理工具，用户可以导入本地或�
 - 在 [Releases](https://github.com/lifefindsitsway/Amber/releases) 下载 `Amber_<版本>_x64-setup.exe` 并运行。
 - 安装包尚未使用 Windows 代码签名（Authenticode），部分设备上 SmartScreen 可能提示。请先核对下载来源是本仓库的 Releases 页面，再自行决定是否继续安装。
 - 更新：客户端启动时检查一次更新，发现新版本只提示，由用户决定是否下载安装；可在「关于 Amber」中关闭自动检查或手动检查。
+
+## macOS 版（社区移植，Apple Silicon）
+
+> 本节由 fork [Maksim-venus/Amber](https://github.com/Maksim-venus/Amber) 添加。Amber 原作者为 [lifefindsitsway](https://github.com/lifefindsitsway/Amber)，上游只发布 Windows 客户端；这里的 macOS 版是非官方移植，问题请先在本 fork 反馈，不要提交到上游。
+
+### 从源码构建（macOS）
+
+前置条件：Apple Silicon Mac、Xcode 或 Command Line Tools、Rust（stable，≥ 1.85）、Node.js（满足 `package.json` 的 `engines`）、pnpm（版本见 `packageManager`）。
+
+```sh
+git clone -b cursor/upstream-sync-custom-asr-b0b7 https://github.com/Maksim-venus/Amber.git
+cd Amber
+pnpm install --frozen-lockfile
+pnpm build
+bash src/tooling/pack-sidecar-macos.sh arm64
+pnpm tauri build --bundles app,dmg
+# 产物：
+#   src/desktop/target/release/bundle/macos/Amber.app
+#   src/desktop/target/release/bundle/dmg/Amber_<版本>_aarch64.dmg
+```
+
+`pack-sidecar-macos.sh` 会下载并按 SHA256 校验 macOS 版 Node、yt-dlp、Deno、FFmpeg 与字体。日常开发仍可用 `pnpm setup:tools` 安装本机工具。
+
+### 安装与主密钥
+
+- 安装包只做了 ad-hoc 签名、未经 Apple 公证，首次打开前可执行 `xattr -dr com.apple.quarantine /Applications/Amber.app`。
+- macOS 上主密钥改存 `~/Library/Application Support/Amber/secrets/master.key`（目录 0700、文件 0600），不访问钥匙串。备份时请连同该文件一起保存。
+
+### 与上游的差异
+
+- macOS 上主密钥改存文件，不访问钥匙串；Windows 行为不变。
+- 新增 `src/desktop/tauri.macos.conf.json`、`icons/icon.icns`、`Entitlements.plist`。
+- 新增 `src/tooling/pack-sidecar-macos.sh`。
+- 后端 CORS 按平台选择 WebView 来源：Windows 为 `http://tauri.localhost`，macOS/Linux 为 `tauri://localhost`。
+- sidecar 在 macOS 上透传 `HOME`、`TMPDIR` 等环境变量。
 
 ## 快速开始
 

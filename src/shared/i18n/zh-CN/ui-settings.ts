@@ -246,6 +246,7 @@ export const settings = {
     providers: {
       elevenlabs: "ElevenLabs",
       dashscope: "阿里云百炼",
+      custom: "自定义",
     },
     name: "名称",
     modelsTitle: "模型",
@@ -271,6 +272,9 @@ export const settings = {
         scribe_v2: "Scribe v2",
         scribe: "Scribe（通用）",
       },
+      custom: {
+        openai_transcriptions: "OpenAI 兼容转录",
+      },
     },
     testModel: "测试连接",
     testModelHint: "测试连接会发送 {{seconds}} 秒测试音频，可能产生少量费用。",
@@ -293,6 +297,8 @@ export const settings = {
       default: "默认",
     },
     baseURL: "Base URL（可选）",
+    baseURLRequired: "Base URL",
+    baseURLHint: "填写 OpenAI 兼容接口根地址，例如 https://api.openai.com/v1。也可粘贴完整的 /audio/transcriptions 地址，末尾斜杠会自动去掉。本地或自建服务需先加入出网白名单。",
     keyLabel: "API Key",
     regionHint: "API Key 与地域对应；阿里云百炼的免费额度仅在北京地域提供。",
     inUse: "有未完成的任务正在使用这个 Profile：任务结束前不能删除它、修改地域、移除任务所用的模型，或在等待转写结果时更换 Key。",

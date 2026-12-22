@@ -6,7 +6,7 @@ import { DataDirBusyError, DataDirLock, isDataDirLocked } from "../../src/server
 import { MASTER_KEY_FILE } from "../../src/server/adapters/secret-store/master-key.ts";
 import { openDatabase } from "../../src/server/adapters/sqlite/database.ts";
 import { ServerAccountRefused } from "../../src/server/application/auth.ts";
-import { compose, hostBrowserSwitch, listenAddress, parseHostBrowser, parsePublicOrigin, readConfig, type Composition } from "../../src/server/compose.ts";
+import { compose, hostBrowserSwitch, listenAddress, parseHostBrowser, parsePublicOrigin, readConfig, tauriOrigin, type Composition } from "../../src/server/compose.ts";
 import type { HostBrowser, HostBrowserSession } from "../../src/server/ports/host-browser.ts";
 import { tempDataDir } from "../tools/sqlite.ts";
 import { SERVER_PORT_DEFAULT } from "../../src/shared/defaults.ts";
@@ -537,3 +537,14 @@ describe("server-mode start-up: the single account and the data directory lock",
     await second.shutdown();
   });
 });
+
+describe("tauriOrigin", () => {
+  it("is the WebView2 origin on Windows", () => {
+    expect(tauriOrigin("win32")).toBe("http://tauri.localhost");
+  });
+  it("is the custom-scheme origin on macOS and Linux", () => {
+    expect(tauriOrigin("darwin")).toBe("tauri://localhost");
+    expect(tauriOrigin("linux")).toBe("tauri://localhost");
+  });
+});
+

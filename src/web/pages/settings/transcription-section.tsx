@@ -478,7 +478,8 @@ function ProfileEditor({ profile, onClose }: { profile?: AsrProfileDto; onClose:
   const [key, setKey] = useState("");
   const [touched, setTouched] = useState(false);
   const locked = profile?.inUse === true;
-  const valid = name.trim() !== "" && models.length > 0;
+  const baseUrlRequired = preset.endpoints.length === 0;
+  const valid = name.trim() !== "" && models.length > 0 && (!baseUrlRequired || baseURL.trim() !== "");
   const unavailable = new Set(profile?.models.filter((model) => !model.available).map((model) => model.modelId) ?? []);
   // The drag order catches up with additions and removals on the next render.
   const shown = [...rows.order.filter((id) => ids.includes(id)), ...ids.filter((id) => !rows.order.includes(id))].flatMap(
@@ -629,13 +630,19 @@ function ProfileEditor({ profile, onClose }: { profile?: AsrProfileDto; onClose:
             />
           </Field>
         ) : (
-          <Field label={t("settings.transcription.baseURL")} htmlFor="asr-base-url">
+          <Field
+            label={t(baseUrlRequired ? "settings.transcription.baseURLRequired" : "settings.transcription.baseURL")}
+            htmlFor="asr-base-url"
+            {...(baseUrlRequired ? { hint: t("settings.transcription.baseURLHint") } : {})}
+            error={touched && baseUrlRequired && baseURL.trim() === "" ? t("settings.transcription.required") : undefined}
+          >
             <TextInput
               id="asr-base-url"
               className="w-full font-mono"
               value={baseURL}
               disabled={locked}
-              placeholder={preset.endpoints[0]?.baseURL}
+              placeholder={preset.endpoints[0]?.baseURL ?? "https://api.openai.com/v1"}
+              aria-describedby={baseUrlRequired ? fieldHintId("asr-base-url") : undefined}
               onChange={(event) => setBaseURL(event.target.value)}
             />
           </Field>

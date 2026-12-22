@@ -20,6 +20,9 @@ node_modules/
 /amber-runtime-assets/
 /runtime-assets/
 
+# macOS sidecar downloads (fork-only pack-sidecar-macos.sh)
+/.macos-downloads/
+
 # Local configuration and data; they hold credentials and must never be committed
 /.env
 /.env.*

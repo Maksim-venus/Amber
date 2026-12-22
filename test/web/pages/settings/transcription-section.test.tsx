@@ -300,9 +300,9 @@ describe("TranscriptionSection", () => {
     fireEvent.click(await screen.findByRole("button", { name: "添加 Profile" }));
     const dialog = await screen.findByRole("dialog");
     const service = within(dialog).getByRole("combobox", { name: "服务" });
-    expect(await selectOptionNames(service)).toEqual(["ElevenLabs", "阿里云百炼"]);
+    expect(await selectOptionNames(service)).toEqual(["ElevenLabs", "阿里云百炼", "自定义"]);
     const listbox = await openSelect(service);
-    expect(within(listbox).getAllByRole("option").map((option) => marks(option))).toEqual([["elevenlabs"], ["dashscope"]]);
+    expect(within(listbox).getAllByRole("option").map((option) => marks(option))).toEqual([["elevenlabs"], ["dashscope"], ["neutral"]]);
     fireEvent.keyDown(listbox, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
 
@@ -317,6 +317,16 @@ describe("TranscriptionSection", () => {
     expect(region.getAttribute("aria-describedby")).toBe("asr-region-hint");
     expect(await selectOptionNames(region)).toEqual(["华北 2（北京）"]);
     expect((within(dialog).getByLabelText("名称") as HTMLInputElement).value).toBe("阿里云百炼");
+
+    await chooseOption(service, "自定义");
+    expect(within(dialog).queryByRole("combobox", { name: "地域" })).toBeNull();
+    expect(within(dialog).getByLabelText("Base URL")).toBeTruthy();
+    expect(within(dialog).getByText(/OpenAI 兼容接口根地址/)).toBeTruthy();
+    fireEvent.change(within(dialog).getByLabelText("添加模型"), { target: { value: "whisper-1" } });
+    fireEvent.keyDown(within(dialog).getByLabelText("添加模型"), { key: "Enter" });
+    expect((within(dialog).getByRole("button", { name: "保存" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+    expect(within(dialog).getByText("必填")).toBeTruthy();
   });
 
   it("keeps a saved address outside the preset regions as its own region entry, and leaves it unchanged on save", async () => {
