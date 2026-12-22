@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ASR_MODEL_ID_PATTERN } from "../asr-presets.ts";
+import { ASR_MODEL_ID_PATTERN, CUSTOM_ASR_PROTOCOLS } from "../asr-presets.ts";
 import { ASR_PROVIDERS, CREDENTIAL_STATUSES } from "../enums.ts";
 import { modelPricingSchema } from "../model-pricing.ts";
 
@@ -32,6 +32,8 @@ export const asrProfileDtoSchema = z.object({
   provider: z.enum(ASR_PROVIDERS),
   models: z.array(asrProfileModelDtoSchema).min(1),
   baseURL: z.string().min(1).exactOptional(),
+  /** Custom-provider request protocol; absent on other providers and on older custom rows (OpenAI default). */
+  protocol: z.enum(CUSTOM_ASR_PROTOCOLS).exactOptional(),
   credentialStatus: z.enum(CREDENTIAL_STATUSES),
   hasCredential: z.boolean(),
   inUse: z.boolean(),
@@ -68,6 +70,7 @@ export const asrProfileCreateSchema = z
     provider: z.enum(ASR_PROVIDERS),
     models: z.array(asrProfileModelInputSchema).min(1).exactOptional(),
     baseURL: z.string().min(1).exactOptional(),
+    protocol: z.enum(CUSTOM_ASR_PROTOCOLS).exactOptional(),
   })
   .strict();
 export type AsrProfileCreate = z.infer<typeof asrProfileCreateSchema>;
@@ -82,6 +85,7 @@ export const asrProfilePatchSchema = z
     name: nameSchema.exactOptional(),
     models: z.array(asrProfileModelInputSchema).min(1).exactOptional(),
     baseURL: z.string().min(1).nullable().exactOptional(),
+    protocol: z.enum(CUSTOM_ASR_PROTOCOLS).exactOptional(),
   })
   .strict();
 export type AsrProfilePatch = z.infer<typeof asrProfilePatchSchema>;

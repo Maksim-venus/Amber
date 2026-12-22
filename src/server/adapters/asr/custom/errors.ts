@@ -11,10 +11,10 @@ interface OpenAiError {
   param?: string;
 }
 
-/** `{ error: { message, type, code, param } }` of an OpenAI-compatible refusal. */
+/** `{ error: { message, type, code, param } }` of an OpenAI-compatible refusal, or DashScope `{ code, message }`. */
 export function openAiError(body: string): OpenAiError {
   try {
-    const parsed = JSON.parse(body) as { error?: unknown; message?: unknown };
+    const parsed = JSON.parse(body) as { error?: unknown; message?: unknown; code?: unknown };
     const error = parsed.error;
     if (typeof error === "object" && error !== null) {
       const record = error as Record<string, unknown>;
@@ -24,9 +24,10 @@ export function openAiError(body: string): OpenAiError {
       if (typeof record["param"] === "string") result.param = record["param"];
       return result;
     }
-    if (typeof parsed.message === "string") {
-      return { message: parsed.message };
-    }
+    const result: OpenAiError = {};
+    if (typeof parsed.code === "string") result.code = parsed.code;
+    if (typeof parsed.message === "string") result.message = parsed.message;
+    return result;
   } catch {
     // Not JSON: nothing is kept from it.
   }

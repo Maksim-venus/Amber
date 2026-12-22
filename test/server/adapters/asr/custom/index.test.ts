@@ -70,7 +70,12 @@ function setup(answers: Answer[]) {
   const http = new CapturingHttp(answers);
   const factory = new CustomAsrProviderFactory({
     http,
-    files: { read: chunked(AUDIO) },
+    files: {
+      read: chunked(AUDIO),
+      pathOf: (ref) => `/data/${ref}`,
+      writeAtomic: async () => ({ sizeBytes: 0, digest: "sha256:0" }),
+      remove: async () => undefined,
+    },
     secrets: {
       reveal: () => API_KEY,
       revealVersioned: () => ({ plaintext: API_KEY, version: { versionId: "v1", setAt: 1 } }),

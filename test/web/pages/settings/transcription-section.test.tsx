@@ -321,7 +321,10 @@ describe("TranscriptionSection", () => {
     await chooseOption(service, "自定义");
     expect(within(dialog).queryByRole("combobox", { name: "地域" })).toBeNull();
     expect(within(dialog).getByLabelText("Base URL")).toBeTruthy();
+    expect(within(dialog).getByRole("combobox", { name: "接口协议" })).toBeTruthy();
     expect(within(dialog).getByText(/OpenAI 兼容接口根地址/)).toBeTruthy();
+    await chooseOption(within(dialog).getByRole("combobox", { name: "接口协议" }), "阿里云百炼 / DashScope 同步接口");
+    expect(within(dialog).getAllByText(/qwen-audio-3.0-asr-flash/).length).toBeGreaterThan(0);
     fireEvent.change(within(dialog).getByLabelText("添加模型"), { target: { value: "whisper-1" } });
     fireEvent.keyDown(within(dialog).getByLabelText("添加模型"), { key: "Enter" });
     expect((within(dialog).getByRole("button", { name: "保存" }) as HTMLButtonElement).disabled).toBe(false);

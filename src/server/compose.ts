@@ -529,7 +529,7 @@ export async function compose(config: ComposeConfig): Promise<Composition> {
     [
       new ElevenLabsAsrProviderFactory({ http, files, secrets }),
       new DashscopeAsrProviderFactory({ http, files, secrets }),
-      new CustomAsrProviderFactory({ http, files, secrets }),
+      new CustomAsrProviderFactory({ http, files, secrets, runner, binDir: config.binDir, env: config.env }),
     ].map((factory) => [
       factory.descriptor.provider,
       factory,

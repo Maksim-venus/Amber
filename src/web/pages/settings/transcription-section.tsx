@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AudioLines, ChevronDown, GripVertical, Plus } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ASR_MODEL_ID_PATTERN, ASR_PRESETS, type AsrPreset } from "../../../shared/asr-presets.ts";
+import { ASR_MODEL_ID_PATTERN, ASR_PRESETS, CUSTOM_ASR_PROTOCOL_DEFAULT, CUSTOM_ASR_PROTOCOLS, type AsrPreset, type CustomAsrProtocol } from "../../../shared/asr-presets.ts";
 import { ASR_DIARIZATION_DEFAULT, ASR_TEST_AUDIO_MS } from "../../../shared/defaults.ts";
 import {
   asrProfileListDtoSchema,
@@ -475,6 +475,7 @@ function ProfileEditor({ profile, onClose }: { profile?: AsrProfileDto; onClose:
   const [addError, setAddError] = useState<"invalid" | "duplicate" | "pending" | undefined>(undefined);
   const addInput = useRef<HTMLInputElement>(null);
   const [baseURL, setBaseURL] = useState(profile?.baseURL ?? (preset.baseUrlPolicy === "preset_only" ? (preset.endpoints[0]?.baseURL ?? "") : ""));
+  const [protocol, setProtocol] = useState<CustomAsrProtocol>(profile?.protocol ?? CUSTOM_ASR_PROTOCOL_DEFAULT);
   const [key, setKey] = useState("");
   const [touched, setTouched] = useState(false);
   const locked = profile?.inUse === true;
@@ -512,6 +513,7 @@ function ProfileEditor({ profile, onClose }: { profile?: AsrProfileDto; onClose:
         provider,
         models: body,
         ...(trimmedURL === "" ? {} : { baseURL: trimmedURL }),
+        ...(provider === "custom" ? { protocol } : {}),
       });
       if (key.trim() !== "") {
         await mutations.credential.mutateAsync({ id: created.id, value: key.trim() });
@@ -525,6 +527,7 @@ function ProfileEditor({ profile, onClose }: { profile?: AsrProfileDto; onClose:
           ...(name.trim() === profile.name ? {} : { name: name.trim() }),
           ...(sameModels ? {} : { models: body }),
           ...(sameURL ? {} : { baseURL: trimmedURL === "" ? null : trimmedURL }),
+          ...(profile.provider === "custom" && protocol !== (profile.protocol ?? CUSTOM_ASR_PROTOCOL_DEFAULT) ? { protocol } : {}),
         },
       });
     }
@@ -601,6 +604,7 @@ function ProfileEditor({ profile, onClose }: { profile?: AsrProfileDto; onClose:
               setAdding("");
               setAddError(undefined);
               setBaseURL(nextPreset.baseUrlPolicy === "preset_only" ? (nextPreset.endpoints[0]?.baseURL ?? "") : "");
+              setProtocol(CUSTOM_ASR_PROTOCOL_DEFAULT);
             }}
           />
         </Field>
@@ -614,6 +618,20 @@ function ProfileEditor({ profile, onClose }: { profile?: AsrProfileDto; onClose:
             onChange={(event) => setName(event.target.value)}
           />
         </Field>
+        {provider === "custom" ? (
+          <Field label={t("settings.transcription.protocol")} htmlFor="asr-protocol" hint={t("settings.transcription.protocolHint")}>
+            <Select
+              id="asr-protocol"
+              value={protocol}
+              options={CUSTOM_ASR_PROTOCOLS.map((item) => ({ value: item, label: t(`settings.transcription.protocols.${item}`) }))}
+              placeholder={t("settings.transcription.protocol")}
+              disabled={locked}
+              describedBy={fieldHintId("asr-protocol")}
+              testId="asr-protocol"
+              onChange={setProtocol}
+            />
+          </Field>
+        ) : null}
         {preset.baseUrlPolicy === "preset_only" ? (
           <Field label={t("settings.transcription.region")} htmlFor="asr-region" hint={t("settings.transcription.regionHint")}>
             <Select
@@ -633,7 +651,7 @@ function ProfileEditor({ profile, onClose }: { profile?: AsrProfileDto; onClose:
           <Field
             label={t(baseUrlRequired ? "settings.transcription.baseURLRequired" : "settings.transcription.baseURL")}
             htmlFor="asr-base-url"
-            {...(baseUrlRequired ? { hint: t("settings.transcription.baseURLHint") } : {})}
+            {...(baseUrlRequired ? { hint: t(protocol === "dashscope_multimodal" ? "settings.transcription.baseURLHintDashscope" : "settings.transcription.baseURLHint") } : {})}
             error={touched && baseUrlRequired && baseURL.trim() === "" ? t("settings.transcription.required") : undefined}
           >
             <TextInput
@@ -641,7 +659,7 @@ function ProfileEditor({ profile, onClose }: { profile?: AsrProfileDto; onClose:
               className="w-full font-mono"
               value={baseURL}
               disabled={locked}
-              placeholder={preset.endpoints[0]?.baseURL ?? "https://api.openai.com/v1"}
+              placeholder={preset.endpoints[0]?.baseURL ?? (protocol === "dashscope_multimodal" ? t("settings.transcription.baseURLPlaceholderDashscope") : "https://api.openai.com/v1")}
               aria-describedby={baseUrlRequired ? fieldHintId("asr-base-url") : undefined}
               onChange={(event) => setBaseURL(event.target.value)}
             />

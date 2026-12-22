@@ -149,7 +149,20 @@ describe("AsrProfileService", () => {
       models: ids("whisper-1"),
       baseURL: "https://asr.example.test/v1/audio/transcriptions/",
     });
-    expect(profile).toMatchObject({ provider: "custom", baseURL: "https://asr.example.test/v1", models: [{ modelId: "whisper-1", family: "openai_transcriptions" }] });
+    expect(profile).toMatchObject({
+      provider: "custom",
+      protocol: "openai_transcriptions",
+      baseURL: "https://asr.example.test/v1",
+      models: [{ modelId: "whisper-1", family: "openai_transcriptions" }],
+    });
+    const dashscope = await service.create(LOCAL, {
+      name: "TokenPlan",
+      provider: "custom",
+      protocol: "dashscope_multimodal",
+      models: ids("qwen-audio-3.0-asr-flash"),
+      baseURL: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+    });
+    expect(dashscope).toMatchObject({ protocol: "dashscope_multimodal", models: [{ modelId: "qwen-audio-3.0-asr-flash" }] });
   });
 
   it("reorders and edits the model list, keeping a model whose family no longer resolves until it is removed", async () => {
