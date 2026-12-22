@@ -35,9 +35,17 @@ function setup() {
   open.push(h);
   const fake = new FakeAsrFactory();
   const presetOnly = presetOnlyFactory();
+  const custom: AsrProviderFactory = {
+    descriptor: ASR_PRESETS.custom,
+    create: () => {
+      throw new Error("not used");
+    },
+    probe: async () => ({}),
+  };
   const factories = new Map<AsrProviderId, AsrProviderFactory>([
     ["elevenlabs", fake],
     ["dashscope", presetOnly],
+    ["custom", custom],
   ]);
   let now = 1_000;
   const service = new AsrProfileService({ repository: h.repository, secrets: h.secrets, factories, newId: h.newId, now: () => (now += 1) });
@@ -130,6 +138,36 @@ describe("AsrProfileService", () => {
     const custom = await service.create(LOCAL, { name: "x", provider: "elevenlabs", baseURL: "https://asr.invalid///" });
     expect(custom.baseURL).toBe("https://asr.invalid");
     expect(service.list(LOCAL).items).toHaveLength(1);
+  });
+
+  it("requires a Base URL for the custom provider and strips a pasted transcriptions path", async () => {
+    const { h, service } = setup();
+    expect(await codeOfAsync(() => service.create(LOCAL, { name: "x", provider: "custom", models: ids("whisper-1") }))).toBe("invalid_request");
+    const profile = await service.create(LOCAL, {
+      name: "本地 Whisper",
+      provider: "custom",
+      models: ids("whisper-1"),
+      baseURL: "https://asr.example.test/v1/audio/transcriptions/",
+    });
+    expect(profile).toMatchObject({
+      provider: "custom",
+      protocol: "openai_transcriptions",
+      baseURL: "https://asr.example.test/v1",
+      models: [{ modelId: "whisper-1", family: "openai_transcriptions" }],
+    });
+    const dashscope = await service.create(LOCAL, {
+      name: "TokenPlan",
+      provider: "custom",
+      protocol: "dashscope_multimodal",
+      models: ids("qwen-audio-3.0-asr-flash"),
+      baseURL: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+    });
+    expect(dashscope).toMatchObject({ protocol: "dashscope_multimodal", models: [{ modelId: "qwen-audio-3.0-asr-flash" }] });
+    const switched = await service.update(LOCAL, profile.id, { protocol: "dashscope_multimodal" });
+    expect(switched.protocol).toBe("dashscope_multimodal");
+    expect(service.list(LOCAL).items.find((item) => item.id === profile.id)?.protocol).toBe("dashscope_multimodal");
+    const stored = h.repository.withTransaction((scope) => scope.asrProfiles.get(LOCAL.userId, profile.id));
+    expect(stored?.providerConfig).toEqual({ protocol: "dashscope_multimodal" });
   });
 
   it("reorders and edits the model list, keeping a model whose family no longer resolves until it is removed", async () => {

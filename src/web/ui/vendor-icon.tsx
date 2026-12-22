@@ -11,8 +11,8 @@ import { AnthropicMark, BailianMark, ClaudeMark, DeepSeekMark, ElevenLabsMark, G
  */
 const MODEL_FAMILY_MARKS = { claude: ClaudeMark } as const;
 
-/** A mark that can be drawn: an LLM service preset other than "custom", a transcription service, or a model family above. */
-export type VendorMarkId = Exclude<LlmPresetId, "custom"> | AsrProviderId | keyof typeof MODEL_FAMILY_MARKS;
+/** A mark that can be drawn: an LLM service preset other than "custom", a transcription service other than "custom", or a model family above. */
+export type VendorMarkId = Exclude<LlmPresetId, "custom"> | Exclude<AsrProviderId, "custom"> | keyof typeof MODEL_FAMILY_MARKS;
 
 const MARKS: Readonly<Record<VendorMarkId, ComponentType<MarkProps>>> = {
   deepseek: DeepSeekMark,

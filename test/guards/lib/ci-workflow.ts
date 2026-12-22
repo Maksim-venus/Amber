@@ -36,9 +36,15 @@ export function workflowFiles(root: string): string[] {
   return listFiles(root, [".github/workflows"], [".yml", ".yaml"]);
 }
 
+/** Fork-only macOS packaging: it builds a Tauri app, which the Windows CI guard otherwise forbids. */
+const FORK_BUILD_WORKFLOWS = new Set([".github/workflows/macos.yml"]);
+
 export function ciWorkflowViolations(root: string): Violation[] {
   const violations: Violation[] = [];
   for (const file of workflowFiles(root)) {
+    if (FORK_BUILD_WORKFLOWS.has(file)) {
+      continue;
+    }
     const lines = new LineCounter();
     const document = parseDocument(readFileSync(join(root, file), "utf8"), { lineCounter: lines });
     if (document.errors.length > 0) {

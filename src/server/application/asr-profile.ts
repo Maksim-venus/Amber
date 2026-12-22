@@ -1,5 +1,5 @@
 import { monotonicFactory } from "ulid";
-import { asrModelFamily } from "../../shared/asr-presets.ts";
+import { asrModelFamily, CUSTOM_ASR_PROTOCOL_DEFAULT, customAsrProtocolOf, normalizeAsrTranscriptionBaseUrl, type CustomAsrProtocol } from "../../shared/asr-presets.ts";
 import { ASR_TEST_AUDIO_MS } from "../../shared/defaults.ts";
 import type {
   AsrModelTestResultDto,
@@ -111,6 +111,7 @@ export class AsrProfileService {
         provider: descriptor.provider,
         models,
         ...(baseURL === undefined ? {} : { baseURL }),
+        ...protocolConfig(descriptor.provider, body.protocol),
         createdAt: this.now(),
       };
       scope.asrProfiles.insert(profile);
@@ -146,12 +147,17 @@ export class AsrProfileService {
       if (baseURL !== current.baseURL && unfinishedTasksUsingAsrModel(scope, owner, profileId).length > 0) {
         throw amberError("conflict", "an unfinished task is bound to the ASR profile's endpoint");
       }
+      const protocol = body.protocol ?? customAsrProtocolOf(current.providerConfig);
+      if (current.provider === "custom" && protocol !== customAsrProtocolOf(current.providerConfig) && unfinishedTasksUsingAsrModel(scope, owner, profileId).length > 0) {
+        throw amberError("conflict", "an unfinished task is bound to the ASR profile's protocol");
+      }
       const { baseURL: _previous, ...rest } = current;
       const next: AsrProviderProfile = {
         ...rest,
         ...(body.name === undefined ? {} : { name: body.name.trim() }),
         models,
         ...(baseURL === undefined ? {} : { baseURL }),
+        ...protocolConfig(current.provider, current.provider === "custom" ? protocol : undefined),
       };
       scope.asrProfiles.update(next);
       // A default must keep naming a listed model.
@@ -375,9 +381,15 @@ export class AsrProfileService {
       return normalized;
     }
     if (given === undefined) {
+      if (descriptor.endpoints.length === 0) {
+        throw amberError("invalid_request", "baseURL is required for this provider", { params: { detail: "baseURL" } });
+      }
       return undefined;
     }
-    const normalized = normalizeBaseUrl(given);
+    const normalized = normalizeAsrTranscriptionBaseUrl(normalizeBaseUrl(given));
+    if (normalized === "") {
+      throw amberError("invalid_request", "baseURL is not a URL", { params: { detail: "baseURL" } });
+    }
     await this.targets.check(normalized);
     return normalized;
   }
@@ -400,6 +412,7 @@ export class AsrProfileService {
         };
       }),
       ...(profile.baseURL === undefined ? {} : { baseURL: profile.baseURL }),
+      ...(profile.provider === "custom" ? { protocol: customAsrProtocolOf(profile.providerConfig) } : {}),
       credentialStatus,
       hasCredential: credentialStatus !== "missing",
       inUse: unfinishedTasksUsingAsrModel(scope, profile.userId, profile.id).length > 0,
@@ -416,6 +429,16 @@ export class AsrProfileService {
  * families; either way the family is stored, so the entry outlives a later change of the
  * provider's known models.
  */
+function protocolConfig(provider: AsrProviderId, protocol: CustomAsrProtocol | undefined): { providerConfig?: Record<string, unknown> } {
+  if (provider !== "custom") {
+    if (protocol !== undefined) {
+      throw amberError("invalid_request", "protocol is only valid for the custom ASR provider", { params: { detail: "protocol" } });
+    }
+    return {};
+  }
+  return { providerConfig: { protocol: protocol ?? CUSTOM_ASR_PROTOCOL_DEFAULT } };
+}
+
 function checkModels(descriptor: AsrProviderDescriptor, models: readonly AsrProfileModelInput[], kept: readonly AsrModelEntry[]): AsrModelEntry[] {
   const ids = models.map((model) => model.modelId.trim());
   if (ids.length === 0 || new Set(ids).size !== ids.length) {

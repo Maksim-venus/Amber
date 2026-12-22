@@ -111,7 +111,7 @@ export const STAGE_CONDITION_IDS = [
 export type StageConditionId = (typeof STAGE_CONDITION_IDS)[number];
 
 /** ASR providers with an adapter; adding one means a new adapter plus a member here. */
-export const ASR_PROVIDERS = ["elevenlabs", "dashscope"] as const;
+export const ASR_PROVIDERS = ["elevenlabs", "dashscope", "custom"] as const;
 export type AsrProviderId = (typeof ASR_PROVIDERS)[number];
 
 /** Run requirements: unmet means `waiting_configuration`; declared in the graph, never persisted on a StageRun. */

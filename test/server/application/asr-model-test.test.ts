@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { LocalFileStore } from "../../../src/server/adapters/file-store/local-file-store.ts";
+import { CustomAsrProviderFactory } from "../../../src/server/adapters/asr/custom/index.ts";
 import { ASR_TEST_SCRATCH_DIR } from "../../../src/server/application/asr-model-test.ts";
 import { AsrProfileService } from "../../../src/server/application/asr-profile.ts";
+import type { OutboundRequest, OutboundResponse } from "../../../src/server/ports/outbound-http.ts";
 import { amberError, isAmberError } from "../../../src/server/domain/errors.ts";
 import type { AsrProviderFactory } from "../../../src/server/ports/asr-provider.ts";
 import { ASR_TEST_AUDIO_MS, ASR_TEST_POLL_INTERVAL_MS, ASR_TEST_TIMEOUT_MS } from "../../../src/shared/defaults.ts";
@@ -343,5 +345,68 @@ describe("AsrProfileService.testModel usage context", () => {
     fake.pollReports = [{ remote: "succeeded", usage: { billedAudioMs: 1 } }];
     expect((await service.testModel(LOCAL, profile.id, "scribe_v2", signal)).result).toBe("transcribed");
     expect(usageRows(h)[0]).not.toHaveProperty("jobOutcome");
+  });
+});
+
+describe("custom ASR DashScope dispatch", () => {
+  it("uses JSON multimodal-generation after an existing profile switches protocol", async () => {
+    const h = createHarness();
+    open.push(h);
+    const captured: OutboundRequest[] = [];
+    const http = {
+      async request(request: OutboundRequest): Promise<OutboundResponse> {
+        captured.push(request);
+        const text = JSON.stringify({
+          output: { text: "测", sentence: { text: "测", begin_time: 0, end_time: 200, sentence_end: true } },
+          usage: { duration: 2 },
+        });
+        return {
+          status: 200,
+          headers: new Map(),
+          body: (async function* () {
+            yield new TextEncoder().encode(text);
+          })(),
+          text: async () => text,
+        };
+      },
+    };
+    const files = new LocalFileStore(tempDataDir("amber-asr-protocol-"));
+    const factory = new CustomAsrProviderFactory({ http, files, secrets: h.secrets });
+    const service = new AsrProfileService({
+      repository: h.repository,
+      secrets: h.secrets,
+      factories: new Map<AsrProviderId, CustomAsrProviderFactory>([["custom", factory]]),
+      files,
+      newId: h.newId,
+    });
+    const created = await service.create(LOCAL, {
+      name: "TokenPlan",
+      provider: "custom",
+      protocol: "openai_transcriptions",
+      models: [{ modelId: "qwen-audio-3.0-asr-flash" }],
+      baseURL: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+    });
+    service.putCredential(LOCAL, created.id, "test-key-<placeholder>");
+    expect((await service.update(LOCAL, created.id, { protocol: "dashscope_multimodal" })).protocol).toBe("dashscope_multimodal");
+    expect(service.list(LOCAL).items[0]?.protocol).toBe("dashscope_multimodal");
+
+    await service.testModel(LOCAL, created.id, "qwen-audio-3.0-asr-flash", signal);
+    const testCall = captured.at(-1);
+    expect(testCall?.url).toBe("https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation");
+    expect(testCall?.headers?.["content-type"]).toBe("application/json");
+    expect(typeof testCall?.body).toBe("string");
+    expect(String(testCall?.url).includes("/audio/transcriptions")).toBe(false);
+
+    const profile = h.repository.withTransaction((scope) => scope.asrProfiles.get(LOCAL.userId, created.id));
+    expect(profile?.providerConfig).toEqual({ protocol: "dashscope_multimodal" });
+    const stored = await files.writeAtomic("tmp/asr-protocol-audio.wav", new Uint8Array(64));
+    await factory.create(profile!, "qwen-audio-3.0-asr-flash").transcribe(
+      { audio: { storageRef: "tmp/asr-protocol-audio.wav", mimeType: "audio/wav", sizeBytes: stored.sizeBytes, durationMs: 2000 }, terminology: [] },
+      { signal, onRequestStart: () => undefined },
+    );
+    const transcribeCall = captured.at(-1);
+    expect(transcribeCall?.url).toBe("https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation");
+    expect(transcribeCall?.headers?.["content-type"]).toBe("application/json");
+    expect(typeof transcribeCall?.body).toBe("string");
   });
 });

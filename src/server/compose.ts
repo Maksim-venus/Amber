@@ -11,6 +11,7 @@ import { FlatCacheFileStore } from "./adapters/file-store/flat-cache-file-store.
 import { LocalFileStore } from "./adapters/file-store/local-file-store.ts";
 import { FILE_GRANT_KEY_ENV, HmacFileGrantVerifier, parseFileGrantKey } from "./adapters/file-grant/hmac-file-grant.ts";
 import { LocalAuthAdapter } from "./adapters/auth/local/index.ts";
+import { CustomAsrProviderFactory } from "./adapters/asr/custom/index.ts";
 import { DashscopeAsrProviderFactory } from "./adapters/asr/dashscope/index.ts";
 import { ElevenLabsAsrProviderFactory } from "./adapters/asr/elevenlabs/index.ts";
 import { AnthropicMessagesProvider } from "./adapters/llm/anthropic-messages/index.ts";
@@ -153,8 +154,15 @@ import type { Repository } from "./ports/repository.ts";
 import type { Logger } from "./ports/logger.ts";
 import { childProcessEnv } from "./ports/process-runner.ts";
 
-/** Origin of the Tauri WebView on Windows (`useHttpsScheme` is false). */
-const TAURI_ORIGIN = "http://tauri.localhost";
+/**
+ * Origin of the Tauri WebView: WebView2 on Windows serves the app from `http://tauri.localhost`
+ * (`useHttpsScheme` is false); WKWebView (macOS) and WebKitGTK (Linux) use the custom
+ * `tauri://localhost` scheme.
+ */
+export function tauriOrigin(platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? "http://tauri.localhost" : "tauri://localhost";
+}
+const TAURI_ORIGIN = tauriOrigin();
 
 export const LOG_LEVELS = ["debug", "info", "warn", "error"] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
@@ -518,7 +526,11 @@ export async function compose(config: ComposeConfig): Promise<Composition> {
   });
   // One adapter per `AsrProviderProfile.provider`; a new provider adds an entry here.
   const asrFactories = new Map<AsrProviderId, AsrProviderFactory>(
-    [new ElevenLabsAsrProviderFactory({ http, files, secrets }), new DashscopeAsrProviderFactory({ http, files, secrets })].map((factory) => [
+    [
+      new ElevenLabsAsrProviderFactory({ http, files, secrets }),
+      new DashscopeAsrProviderFactory({ http, files, secrets }),
+      new CustomAsrProviderFactory({ http, files, secrets, runner, binDir: config.binDir, env: config.env }),
+    ].map((factory) => [
       factory.descriptor.provider,
       factory,
     ]),
