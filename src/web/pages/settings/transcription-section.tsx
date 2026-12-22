@@ -370,7 +370,13 @@ function ModelRow({ profile, model }: { profile: AsrProfileDto; model: AsrProfil
           <span className="font-mono" data-testid="asr-model-id">
             {model.modelId}
           </span>
-          {model.family === undefined ? null : <span className="text-xs text-muted">{familyName(profile.provider, model.family)}</span>}
+          {profile.provider === "custom" ? (
+            <span className="text-xs text-muted" data-testid="asr-model-protocol">
+              {t(`settings.transcription.protocols.${profile.protocol ?? CUSTOM_ASR_PROTOCOL_DEFAULT}`)}
+            </span>
+          ) : model.family === undefined ? null : (
+            <span className="text-xs text-muted">{familyName(profile.provider, model.family)}</span>
+          )}
           {model.available ? null : <span className="text-xs text-danger">{t("settings.transcription.unavailable")}</span>}
         </div>
         <Button
@@ -527,7 +533,7 @@ function ProfileEditor({ profile, onClose }: { profile?: AsrProfileDto; onClose:
           ...(name.trim() === profile.name ? {} : { name: name.trim() }),
           ...(sameModels ? {} : { models: body }),
           ...(sameURL ? {} : { baseURL: trimmedURL === "" ? null : trimmedURL }),
-          ...(profile.provider === "custom" && protocol !== (profile.protocol ?? CUSTOM_ASR_PROTOCOL_DEFAULT) ? { protocol } : {}),
+          ...(profile.provider === "custom" ? { protocol } : {}),
         },
       });
     }
@@ -708,6 +714,10 @@ function ProfileEditor({ profile, onClose }: { profile?: AsrProfileDto; onClose:
                           placeholder={t("settings.transcription.familyFor", { model: model.modelId })}
                           onChange={(family) => setModels((current) => current.map((item) => (item.modelId === model.modelId ? { ...item, family } : item)))}
                         />
+                      ) : provider === "custom" ? (
+                        <span className="text-xs text-muted" data-testid="asr-model-draft-family">
+                          {t(`settings.transcription.protocols.${protocol}`)}
+                        </span>
                       ) : model.family === undefined ? null : (
                         <span className="text-xs text-muted" data-testid="asr-model-draft-family">
                           {familyName(provider, model.family)}

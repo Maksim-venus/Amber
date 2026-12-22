@@ -141,7 +141,7 @@ describe("AsrProfileService", () => {
   });
 
   it("requires a Base URL for the custom provider and strips a pasted transcriptions path", async () => {
-    const { service } = setup();
+    const { h, service } = setup();
     expect(await codeOfAsync(() => service.create(LOCAL, { name: "x", provider: "custom", models: ids("whisper-1") }))).toBe("invalid_request");
     const profile = await service.create(LOCAL, {
       name: "本地 Whisper",
@@ -163,6 +163,11 @@ describe("AsrProfileService", () => {
       baseURL: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
     });
     expect(dashscope).toMatchObject({ protocol: "dashscope_multimodal", models: [{ modelId: "qwen-audio-3.0-asr-flash" }] });
+    const switched = await service.update(LOCAL, profile.id, { protocol: "dashscope_multimodal" });
+    expect(switched.protocol).toBe("dashscope_multimodal");
+    expect(service.list(LOCAL).items.find((item) => item.id === profile.id)?.protocol).toBe("dashscope_multimodal");
+    const stored = h.repository.withTransaction((scope) => scope.asrProfiles.get(LOCAL.userId, profile.id));
+    expect(stored?.providerConfig).toEqual({ protocol: "dashscope_multimodal" });
   });
 
   it("reorders and edits the model list, keeping a model whose family no longer resolves until it is removed", async () => {

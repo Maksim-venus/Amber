@@ -325,11 +325,42 @@ describe("TranscriptionSection", () => {
     expect(within(dialog).getByText(/OpenAI 兼容接口根地址/)).toBeTruthy();
     await chooseOption(within(dialog).getByRole("combobox", { name: "接口协议" }), "阿里云百炼 / DashScope 同步接口");
     expect(within(dialog).getAllByText(/qwen-audio-3.0-asr-flash/).length).toBeGreaterThan(0);
-    fireEvent.change(within(dialog).getByLabelText("添加模型"), { target: { value: "whisper-1" } });
+    fireEvent.change(within(dialog).getByLabelText("添加模型"), { target: { value: "qwen-audio-3.0-asr-flash" } });
     fireEvent.keyDown(within(dialog).getByLabelText("添加模型"), { key: "Enter" });
+    expect(within(dialog).getByTestId("asr-model-draft-family").textContent).toBe("阿里云百炼 / DashScope 同步接口");
     expect((within(dialog).getByRole("button", { name: "保存" }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
     expect(within(dialog).getByText("必填")).toBeTruthy();
+  });
+
+  it("saves a protocol switch on an existing custom profile and shows the DashScope label on every model", async () => {
+    const custom = profile({
+      id: "c1",
+      name: "自定义",
+      provider: "custom",
+      protocol: "openai_transcriptions",
+      models: [{ modelId: "qwen-audio-3.0-asr-flash", family: "openai_transcriptions", available: true }],
+      baseURL: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+    });
+    const saved = { ...custom, protocol: "dashscope_multimodal" };
+    const api = mockApi({
+      "GET /api/asr-profiles": { body: { items: [custom] } },
+      "GET /api/settings": { body: SETTINGS },
+      "PATCH /api/asr-profiles/c1": { body: saved },
+    });
+    renderApp(<TranscriptionSection />);
+    expect((await screen.findByTestId("asr-model-protocol")).textContent).toBe("OpenAI 兼容（/audio/transcriptions）");
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByTestId("asr-model-draft-family").textContent).toBe("OpenAI 兼容（/audio/transcriptions）");
+    await chooseOption(within(dialog).getByRole("combobox", { name: "接口协议" }), "阿里云百炼 / DashScope 同步接口");
+    expect(within(dialog).getByTestId("asr-model-draft-family").textContent).toBe("阿里云百炼 / DashScope 同步接口");
+    fireEvent.click(within(dialog).getByRole("button", { name: "移除 · qwen-audio-3.0-asr-flash" }));
+    fireEvent.change(within(dialog).getByLabelText("添加模型"), { target: { value: "qwen-audio-3.0-asr-flash" } });
+    fireEvent.keyDown(within(dialog).getByLabelText("添加模型"), { key: "Enter" });
+    expect(within(dialog).getByTestId("asr-model-draft-family").textContent).toBe("阿里云百炼 / DashScope 同步接口");
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(api.calls.find((call) => call.method === "PATCH")?.body).toEqual({ protocol: "dashscope_multimodal" }));
   });
 
   it("keeps a saved address outside the preset regions as its own region entry, and leaves it unchanged on save", async () => {

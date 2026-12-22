@@ -303,7 +303,7 @@ export const settings = {
       openai_transcriptions: "OpenAI 兼容（/audio/transcriptions）",
       dashscope_multimodal: "阿里云百炼 / DashScope 同步接口",
     },
-    protocolHint: "OpenAI 兼容走 multipart 的 /audio/transcriptions。百炼 TokenPlan 的 qwen-audio-3.0-asr-flash 必须选 DashScope 同步接口，不能填 compatible-mode。",
+    protocolHint: "OpenAI 兼容走 multipart 的 /audio/transcriptions。百炼 TokenPlan 的 qwen-audio-3.0-asr-flash 必须选 DashScope 同步接口（不能选 OpenAI 兼容协议）。",
     baseURLHint: "填写 OpenAI 兼容接口根地址，例如 https://api.openai.com/v1。也可粘贴完整的 /audio/transcriptions 地址，末尾斜杠会自动去掉。本地或自建服务需先加入出网白名单。",
     baseURLHintDashscope: "可粘贴 TokenPlan 根地址、compatible-mode/v1，或完整的 multimodal-generation 地址。例如 https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1。模型 ID 填 qwen-audio-3.0-asr-flash。超过约 4.5 分钟的音频会自动切片。",
     baseURLPlaceholderDashscope: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
